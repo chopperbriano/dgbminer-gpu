@@ -62,6 +62,9 @@ size_t dgb_odo_gpu_tables_sizeof(void);
 // OdoCrypt.Encrypt call independent of the Keccak permutation.
 void dgb_odo_gpu_encrypt_only(const uint8_t in80[80], uint8_t out80[80]);
 
+// Diagnostic: run only Keccak-P-800 12-round permute on 100-byte state.
+void dgb_odo_gpu_keccak_only(const uint8_t in100[100], uint8_t out100[100]);
+
 #ifdef __cplusplus
 }
 #endif

@@ -462,6 +462,42 @@ __global__ static void odo_gpu_encrypt_only_k(const uint8_t *d_in, uint8_t *d_ou
     for (int i = 0; i < 80; i++) d_out[i] = buf[i];
 }
 
+// Diagnostic: run only Keccak-P-800 12-round permute on a supplied
+// 100-byte state, returning the permuted 100 bytes.
+__global__ static void odo_gpu_keccak_only_k(const uint8_t *d_in, uint8_t *d_out)
+{
+    if (threadIdx.x != 0 || blockIdx.x != 0) return;
+    uint32_t A[25];
+    #pragma unroll
+    for (int i = 0; i < 25; i++) {
+        A[i] = ((uint32_t)d_in[4*i + 0]      ) |
+               ((uint32_t)d_in[4*i + 1] <<  8) |
+               ((uint32_t)d_in[4*i + 2] << 16) |
+               ((uint32_t)d_in[4*i + 3] << 24);
+    }
+    keccakp800_12(A);
+    #pragma unroll
+    for (int i = 0; i < 25; i++) {
+        d_out[4*i + 0] = (uint8_t)( A[i]        & 0xff);
+        d_out[4*i + 1] = (uint8_t)((A[i] >>  8) & 0xff);
+        d_out[4*i + 2] = (uint8_t)((A[i] >> 16) & 0xff);
+        d_out[4*i + 3] = (uint8_t)((A[i] >> 24) & 0xff);
+    }
+}
+
+extern "C" void dgb_odo_gpu_keccak_only(const uint8_t in100[100], uint8_t out100[100])
+{
+    uint8_t *d_in = NULL, *d_out = NULL;
+    cudaMalloc(&d_in,  100);
+    cudaMalloc(&d_out, 100);
+    cudaMemcpy(d_in, in100, 100, cudaMemcpyHostToDevice);
+    odo_gpu_keccak_only_k<<<1, 1>>>(d_in, d_out);
+    cudaDeviceSynchronize();
+    cudaMemcpy(out100, d_out, 100, cudaMemcpyDeviceToHost);
+    cudaFree(d_in);
+    cudaFree(d_out);
+}
+
 extern "C" void dgb_odo_gpu_encrypt_only(const uint8_t in80[80], uint8_t out80[80])
 {
     uint8_t *d_in = NULL, *d_out = NULL;

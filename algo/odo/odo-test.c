@@ -159,6 +159,34 @@ void dgb_odo_run_test_vector(void)
         }
     }
 
+    // Stage 2 diagnostic: compare Keccak-P-800 only.
+    {
+        extern void odo_keccak_only_cpu(const unsigned char in100[100],
+                                        unsigned char out100[100]);
+        unsigned char state_in[100];
+        for (int i = 0; i < 100; i++) state_in[i] = (unsigned char)i;
+        unsigned char cpu_k[100], gpu_k[100];
+        odo_keccak_only_cpu(state_in, cpu_k);
+        dgb_odo_gpu_keccak_only(state_in, gpu_k);
+        int kdiff = memcmp(cpu_k, gpu_k, 100);
+        fprintf(stdout, "Keccak-P-800 only (CPU vs GPU): %s\n",
+                (kdiff == 0) ? "match" : "DIFFER (!!)");
+        if (kdiff != 0) {
+            for (size_t i = 0; i < 100; i++) {
+                if (cpu_k[i] != gpu_k[i]) {
+                    fprintf(stdout, "  first diff at byte %zu: cpu=0x%02x gpu=0x%02x\n",
+                            i, cpu_k[i], gpu_k[i]);
+                    break;
+                }
+            }
+            fprintf(stdout, "  cpu_k: ");
+            for (int i = 0; i < 32; i++) fprintf(stdout, "%02x", cpu_k[i]);
+            fprintf(stdout, "\n  gpu_k: ");
+            for (int i = 0; i < 32; i++) fprintf(stdout, "%02x", gpu_k[i]);
+            fprintf(stdout, "\n");
+        }
+    }
+
     uint32_t gpu_hash[8];
     dgb_odo_gpu_hash_one(0u, gpu_hash);
     print_hash("GPU:", gpu_hash);
