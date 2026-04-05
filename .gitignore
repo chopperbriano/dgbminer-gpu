@@ -40,6 +40,10 @@ CTestTestfile.cmake
 
 # Visual Studio editor/debug artifacts
 .vs/
+
+# Machine-specific build launcher scripts
+_configure.bat
+_build.bat
 *.pdb
 *.idb
 *.ilk

@@ -5,7 +5,12 @@
 #define DGB_GPU_MANAGER_H
 
 #include <stdint.h>
-#include <stdbool.h>
+
+// This header is consumed from both C and C++ translation units. We avoid
+// <stdbool.h> because the project's own compat/stdbool.h (first on the
+// include path) does `#define bool int`, which collides with the C++
+// std library's xkeycheck protection. Use int for boolean return values
+// in the public API instead.
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,9 +37,9 @@ int gpu_parse_device_list(const char *sel);
 // probe kernel, verifies the round-trip. Returns 0 on success.
 int dgb_cuda_self_test(void);
 
-// True if --no-gpu was passed (or no CUDA device is present).
-bool gpu_is_disabled(void);
-void gpu_set_disabled(bool disabled);
+// Non-zero if --no-gpu was passed (or no CUDA device is present).
+int  gpu_is_disabled(void);
+void gpu_set_disabled(int disabled);
 
 // Number of active GPU threads (one per selected device).
 int gpu_active_count(void);

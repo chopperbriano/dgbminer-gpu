@@ -20,7 +20,7 @@
 int  g_gpu_device_map[DGB_MAX_GPUS] = { 0 };
 int  g_gpu_device_sm[DGB_MAX_GPUS]  = { 0 };
 int  g_gpu_active     = 0;
-static bool g_gpu_disabled = false;
+static int  g_gpu_disabled = 0;
 
 extern "C" int gpu_enumerate_devices(int *count)
 {
@@ -107,6 +107,6 @@ extern "C" int gpu_parse_device_list(const char *sel)
     return count;
 }
 
-extern "C" bool gpu_is_disabled(void)    { return g_gpu_disabled || g_gpu_active == 0; }
-extern "C" void gpu_set_disabled(bool d) { g_gpu_disabled = d; }
+extern "C" int  gpu_is_disabled(void)    { return g_gpu_disabled || g_gpu_active == 0; }
+extern "C" void gpu_set_disabled(int d)  { g_gpu_disabled = d ? 1 : 0; }
 extern "C" int  gpu_active_count(void)   { return g_gpu_disabled ? 0 : g_gpu_active; }

@@ -160,35 +160,40 @@ target_compile_definitions(dgbminergpu PRIVATE
 # MSVC compile flags — Windows x64 optimized
 # ---------------------------------------------------------------------------
 if(MSVC)
+    # Host-language (C/CXX) flags. Gate on COMPILE_LANGUAGE so these do
+    # NOT leak into the nvcc command line — nvcc would treat /W3 and the
+    # /wd... flags as stray input files and bail out.
+    set(_DGB_HOST_LANGS "$<COMPILE_LANGUAGE:C,CXX>")
     target_compile_options(dgbminergpu PRIVATE
-        /W3                 # warning level
-        /MP                 # parallel compilation
-        /EHsc               # C++ exceptions
-        /Zc:__cplusplus     # correct __cplusplus macro
-        /FI${CMAKE_CURRENT_SOURCE_DIR}/compat.h  # force-include for __attribute__ no-op
-        # Suppress benign upstream warnings that would require invasive
-        # source changes: signed/unsigned compare (C4018), narrowing
-        # conversions in display/stats code (C4244/C4267), pointer
-        # truncation (C4311, intentional in hash table hashing), function
-        # prototype mismatches across compilation units (C4028), and
-        # _WINSOCK_DEPRECATED_NO_WARNINGS being redefined (C4005) since
-        # we also set it in api.c.
-        /wd4005 /wd4018 /wd4028 /wd4244 /wd4267 /wd4311
+        $<${_DGB_HOST_LANGS}:/W3>
+        $<${_DGB_HOST_LANGS}:/MP>
+        $<${_DGB_HOST_LANGS}:/EHsc>
+        $<${_DGB_HOST_LANGS}:/Zc:__cplusplus>
+        $<${_DGB_HOST_LANGS}:/FI${CMAKE_CURRENT_SOURCE_DIR}/compat.h>
+        # Benign upstream warnings suppressed (see Milestone 0 CMake).
+        $<${_DGB_HOST_LANGS}:/wd4005>
+        $<${_DGB_HOST_LANGS}:/wd4018>
+        $<${_DGB_HOST_LANGS}:/wd4028>
+        $<${_DGB_HOST_LANGS}:/wd4244>
+        $<${_DGB_HOST_LANGS}:/wd4267>
+        $<${_DGB_HOST_LANGS}:/wd4311>
     )
-    # Release-only perf flags
+    # Release-only perf flags (host languages only).
     target_compile_options(dgbminergpu PRIVATE
-        $<$<CONFIG:Release>:/O2>          # max speed
-        $<$<CONFIG:Release>:/Ot>          # favor speed over size
-        $<$<CONFIG:Release>:/Ob2>         # aggressive inlining
-        $<$<CONFIG:Release>:/Oy>          # omit frame pointers
-        $<$<CONFIG:Release>:/GL>          # whole program optimization
-        $<$<CONFIG:Release>:/fp:fast>     # fast floating point
-        $<$<CONFIG:Release>:/Gy>          # function-level linking
+        $<$<AND:${_DGB_HOST_LANGS},$<CONFIG:Release>>:/O2>
+        $<$<AND:${_DGB_HOST_LANGS},$<CONFIG:Release>>:/Ot>
+        $<$<AND:${_DGB_HOST_LANGS},$<CONFIG:Release>>:/Ob2>
+        $<$<AND:${_DGB_HOST_LANGS},$<CONFIG:Release>>:/Oy>
+        $<$<AND:${_DGB_HOST_LANGS},$<CONFIG:Release>>:/GL>
+        $<$<AND:${_DGB_HOST_LANGS},$<CONFIG:Release>>:/fp:fast>
+        $<$<AND:${_DGB_HOST_LANGS},$<CONFIG:Release>>:/Gy>
     )
+    # LINKER: prefix ensures these get forwarded correctly when nvcc
+    # drives the link (it wraps them in -Xlinker) vs. raw link.exe.
     target_link_options(dgbminergpu PRIVATE
-        $<$<CONFIG:Release>:/LTCG>        # link-time code generation
-        $<$<CONFIG:Release>:/OPT:REF>     # eliminate unreferenced
-        $<$<CONFIG:Release>:/OPT:ICF>     # COMDAT folding
+        $<$<CONFIG:Release>:LINKER:/LTCG>
+        $<$<CONFIG:Release>:LINKER:/OPT:REF>
+        $<$<CONFIG:Release>:LINKER:/OPT:ICF>
     )
 endif()
 
@@ -245,7 +250,11 @@ target_link_libraries(dgbminergpu PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 # ---------------------------------------------------------------------------
 if(WITH_CUDA)
     find_package(CUDAToolkit REQUIRED)
-    target_link_libraries(dgbminergpu PRIVATE CUDA::cudart CUDA::cuda_driver)
+    # Static runtime so the resulting .exe does not need cudart64_*.dll
+    # next to it (distribution friendliness). The driver API library is
+    # always dynamic — it's resolved against nvcuda.dll shipped with the
+    # NVIDIA graphics driver on the end-user machine.
+    target_link_libraries(dgbminergpu PRIVATE CUDA::cudart_static CUDA::cuda_driver)
     target_include_directories(dgbminergpu PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/gpu
     )

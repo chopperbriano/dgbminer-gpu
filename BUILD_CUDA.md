@@ -31,15 +31,31 @@ From a "x64 Native Tools Command Prompt for VS 2022" (or the VS 2019
 equivalent), at the repo root:
 
 ```
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 ^
+cmake -S . -B build -G Ninja ^
+  -DCMAKE_BUILD_TYPE=Release ^
   -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake ^
   -DVCPKG_TARGET_TRIPLET=x64-windows-static ^
-  -DWITH_CUDA=ON
+  -DWITH_CUDA=ON ^
+  "-DCUDA_ARCHS=75;86" ^
+  "-DCMAKE_CUDA_COMPILER=C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.6/bin/nvcc.exe"
 
-cmake --build build --config Release
+cmake --build build
 ```
 
-The binary lands at `build/Release/dgbminergpuwindows.exe`.
+The binary lands at `build/dgbminergpuwindows.exe` (~6 MB, fully static,
+no CUDA DLL dependency).
+
+If your installed MSVC is newer than what your CUDA version officially
+supports (e.g. VS 2026 / MSVC 14.5x with CUDA 12.6, which only blesses
+VS 2022), add:
+
+```
+  "-DCMAKE_CUDA_FLAGS=--allow-unsupported-compiler"
+```
+
+A Visual Studio generator also works (`-G "Visual Studio 17 2022" -A x64`,
+binary at `build/Release/dgbminergpuwindows.exe`) — Ninja is simply faster
+and avoids the VS solution wrapper.
 
 ### Build options
 
