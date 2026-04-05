@@ -72,14 +72,10 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
         static int g_parity_logged[16] = { 0 };
         if (!g_parity_logged[thr_id]) {
             g_parity_logged[thr_id] = 1;
-            // CPU reference for nonce 0 — construct bswapped data[] as
-            // the CPU scanhash does internally.
+            // CPU reference for nonce 0 (no bswap — canonical LE bytes).
             uint32_t check_hdr[20];
-            for (int i = 0; i < 20; i++) {
-                uint32_t w = (i == 19) ? 0u : pdata[i];
-                check_hdr[i] = ((w & 0xffu) << 24) | ((w & 0xff00u) << 8) |
-                               ((w & 0xff0000u) >> 8) | ((w & 0xff000000u) >> 24);
-            }
+            memcpy(check_hdr, pdata, 80);
+            check_hdr[19] = 0;
             uint32_t cpu_hash[8];
             odo_hash_80_cpu(key, check_hdr, cpu_hash);
             uint32_t gpu_hash[8];
@@ -108,15 +104,12 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
 
         for (int k = 0; k < 2; k++) {
             if (resNonces[k] == UINT32_MAX) continue;
-            // CPU verify: build the bswapped 20-word buffer the CPU
-            // reference expects (data[i] = bswap_32(pdata[i]) with
-            // data[19] = bswap_32(winning_nonce)).
+            // CPU verify: pass pdata directly (no bswap) so memcpy inside
+            // odo_hash_80_cpu produces canonical LE byte order in cipher,
+            // matching the GPU kernel's input.
             uint32_t verify_hdr[20];
-            for (int i = 0; i < 20; i++) {
-                uint32_t w = (i == 19) ? resNonces[k] : pdata[i];
-                verify_hdr[i] = ((w & 0xffu) << 24) | ((w & 0xff00u) << 8) |
-                                ((w & 0xff0000u) >> 8) | ((w & 0xff000000u) >> 24);
-            }
+            memcpy(verify_hdr, pdata, 80);
+            verify_hdr[19] = resNonces[k];
             uint32_t vhash[8];
             odo_hash_80_cpu(key, verify_hdr, vhash);
             if (vhash[7] <= ptarget[7] && fulltest(vhash, ptarget)) {

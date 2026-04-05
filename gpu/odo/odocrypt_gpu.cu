@@ -285,23 +285,24 @@ __global__ static void odo_gpu_hash_80(uint32_t threads, uint32_t startNonce,
 
     uint32_t nonce = startNonce + tid;
 
-    // Load header (big-endian words from host) into 100-byte cipher buffer.
-    // The CPU reference swaps bytes via bswap_32 so data[] is in big-endian
-    // word order; we pack those 20 words as 80 raw bytes, big-endian.
+    // Load pdata directly into the 100-byte cipher buffer as LE bytes
+    // per word. pdata is stored on the LE host as canonical block-header
+    // bytes in stratum order, so a direct memcpy-equivalent gives the
+    // canonical input DGB odo expects to hash.
     uint8_t cipher[100];
     #pragma unroll
     for (int i = 0; i < 19; i++) {
         uint32_t w = d_header[i];
-        cipher[4*i + 0] = (uint8_t)((w >> 24) & 0xff);
-        cipher[4*i + 1] = (uint8_t)((w >> 16) & 0xff);
-        cipher[4*i + 2] = (uint8_t)((w >>  8) & 0xff);
-        cipher[4*i + 3] = (uint8_t)( w        & 0xff);
+        cipher[4*i + 0] = (uint8_t)( w        & 0xff);
+        cipher[4*i + 1] = (uint8_t)((w >>  8) & 0xff);
+        cipher[4*i + 2] = (uint8_t)((w >> 16) & 0xff);
+        cipher[4*i + 3] = (uint8_t)((w >> 24) & 0xff);
     }
-    // word 19 is the nonce (big-endian in the CPU reference)
-    cipher[76] = (uint8_t)((nonce >> 24) & 0xff);
-    cipher[77] = (uint8_t)((nonce >> 16) & 0xff);
-    cipher[78] = (uint8_t)((nonce >>  8) & 0xff);
-    cipher[79] = (uint8_t)( nonce        & 0xff);
+    // Nonce placed as LE bytes (canonical Bitcoin block header layout).
+    cipher[76] = (uint8_t)( nonce        & 0xff);
+    cipher[77] = (uint8_t)((nonce >>  8) & 0xff);
+    cipher[78] = (uint8_t)((nonce >> 16) & 0xff);
+    cipher[79] = (uint8_t)((nonce >> 24) & 0xff);
     cipher[80] = 0x01;
     #pragma unroll
     for (int i = 81; i < 100; i++) cipher[i] = 0;
@@ -398,15 +399,15 @@ __global__ static void odo_gpu_hash_single_k(uint32_t nonce, uint32_t *d_out)
     #pragma unroll
     for (int i = 0; i < 19; i++) {
         uint32_t w = d_header[i];
-        cipher[4*i + 0] = (uint8_t)((w >> 24) & 0xff);
-        cipher[4*i + 1] = (uint8_t)((w >> 16) & 0xff);
-        cipher[4*i + 2] = (uint8_t)((w >>  8) & 0xff);
-        cipher[4*i + 3] = (uint8_t)( w        & 0xff);
+        cipher[4*i + 0] = (uint8_t)( w        & 0xff);
+        cipher[4*i + 1] = (uint8_t)((w >>  8) & 0xff);
+        cipher[4*i + 2] = (uint8_t)((w >> 16) & 0xff);
+        cipher[4*i + 3] = (uint8_t)((w >> 24) & 0xff);
     }
-    cipher[76] = (uint8_t)((nonce >> 24) & 0xff);
-    cipher[77] = (uint8_t)((nonce >> 16) & 0xff);
-    cipher[78] = (uint8_t)((nonce >>  8) & 0xff);
-    cipher[79] = (uint8_t)( nonce        & 0xff);
+    cipher[76] = (uint8_t)( nonce        & 0xff);
+    cipher[77] = (uint8_t)((nonce >>  8) & 0xff);
+    cipher[78] = (uint8_t)((nonce >> 16) & 0xff);
+    cipher[79] = (uint8_t)((nonce >> 24) & 0xff);
     cipher[80] = 0x01;
     #pragma unroll
     for (int i = 81; i < 100; i++) cipher[i] = 0;
