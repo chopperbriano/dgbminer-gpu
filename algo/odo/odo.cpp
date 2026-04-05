@@ -64,6 +64,15 @@ extern "C" int scanhash_odo( struct work *work, uint32_t max_nonce,
 // winning nonces before submission. `data_be` must hold the 80-byte
 // header as 20 big-endian uint32_t words (same layout odo.cpp uses
 // internally). Result is written to `out` as 8 LE-view uint32_t words.
+extern "C" void odo_encrypt_only_cpu(uint32_t key, const unsigned char in80[80],
+                                     unsigned char out80[80])
+{
+  char buf[OdoCrypt::DIGEST_SIZE];
+  memcpy(buf, in80, 80);
+  OdoCrypt(key).Encrypt(buf, buf);
+  memcpy(out80, buf, 80);
+}
+
 extern "C" void odo_hash_80_cpu(uint32_t key, const uint32_t data_be[20],
                                 uint32_t out[8])
 {
