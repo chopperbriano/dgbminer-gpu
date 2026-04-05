@@ -3059,6 +3059,16 @@ static BOOL  cpu_capability( BOOL  display_only )
         cap_printf("\n");
      #endif
 
+#ifdef USE_CUDA
+     // When GPU is active, skip the CPU feature chatter — the hashing
+     // happens on the device. We still run the compatibility checks
+     // below (CPU verify paths need SSE2), just don't log them.
+     int _gpu_active = !gpu_is_disabled() && gpu_active_count() > 0;
+#else
+     int _gpu_active = 0;
+#endif
+     if (_gpu_active) goto skip_feature_print;
+
      cap_printf("CPU features: ");
      if      ( cpu_has_avx512 )    cap_printf( " AVX512" );
      else if ( cpu_has_avx2   )    cap_printf( " AVX2  " );
@@ -3096,6 +3106,7 @@ static BOOL  cpu_capability( BOOL  display_only )
      }
      cap_printf("\n");
 
+skip_feature_print:
      if ( display_only ) return TRUE;
 
      // Check for CPU and build incompatibilities
@@ -3137,21 +3148,23 @@ static BOOL  cpu_capability( BOOL  display_only )
      use_none = !( use_sse2 || use_sse42 || use_avx || use_aes || use_avx512
                 || use_avx2 || use_sha || use_vaes );
 
-     // Display best options
-     cap_printf( "\nStarting miner with" );
-     if         ( use_none ) cap_printf( " no optimizations" );
-     else
-     {
-        if      ( use_avx512 ) cap_printf( " AVX512" );
-        else if ( use_avx2   ) cap_printf( " AVX2"   );
-        else if ( use_avx    ) cap_printf( " AVX"    );
-        else if ( use_sse42  ) cap_printf( " SSE42"  );
-        else if ( use_sse2   ) cap_printf( " SSE2"   );
-        if      ( use_vaes   ) cap_printf( " VAES"   );
-        else if ( use_aes    ) cap_printf( " AES"    );
-        if      ( use_sha    ) cap_printf( " SHA"    );
+     // Display best options (CPU path only — GPU path uses CUDA kernels)
+     if (!_gpu_active) {
+        cap_printf( "\nStarting miner with" );
+        if         ( use_none ) cap_printf( " no optimizations" );
+        else
+        {
+           if      ( use_avx512 ) cap_printf( " AVX512" );
+           else if ( use_avx2   ) cap_printf( " AVX2"   );
+           else if ( use_avx    ) cap_printf( " AVX"    );
+           else if ( use_sse42  ) cap_printf( " SSE42"  );
+           else if ( use_sse2   ) cap_printf( " SSE2"   );
+           if      ( use_vaes   ) cap_printf( " VAES"   );
+           else if ( use_aes    ) cap_printf( " AES"    );
+           if      ( use_sha    ) cap_printf( " SHA"    );
+        }
+        cap_printf( "...\n\n" );
      }
-     cap_printf( "...\n\n" );
 
      return TRUE;
 }
@@ -3791,7 +3804,7 @@ static void enable_windows_vt_mode(void)
  * still emitted via printf - VT processing is enabled at startup.
  * ========================================================================== */
 
-#define TUI_HEADER_ROWS 9
+#define TUI_HEADER_ROWS 10
 #define TUI_MENU_ROWS   1
 
 static HANDLE           g_con          = INVALID_HANDLE_VALUE;
@@ -4007,9 +4020,28 @@ static void tui_paint_header(void)
            accepted_pct,
            "Solved:", (unsigned)solved_block_count);
 
-    // Row 6: pool url
+    // Row 6: GPUs (shown only when GPU path is active)
     tui_goto(0, 6);
     tui_clear_row(6);
+#ifdef USE_CUDA
+    {
+        int ngpu  = gpu_active_count();
+        int total = gpu_detected_count();
+        if (ngpu > 0 && !gpu_is_disabled()) {
+            tui_writef("\033[K " CL_YL2 "%-8s" CL_WHT
+                       CL_GR2 "%d active" CL_WHT " / %d detected",
+                       "GPUs:", ngpu, total);
+        } else {
+            tui_writef("\033[K " CL_YL2 "%-8s" CL_WHT CL_GRY "CPU mode" CL_WHT, "GPUs:");
+        }
+    }
+#else
+    tui_writef("\033[K " CL_YL2 "%-8s" CL_WHT CL_GRY "CPU build" CL_WHT, "GPUs:");
+#endif
+
+    // Row 7: pool url
+    tui_goto(0, 7);
+    tui_clear_row(7);
     {
         char url_show[72];
         size_t len = strlen(url);
@@ -4020,16 +4052,16 @@ static void tui_paint_header(void)
         tui_writef("\033[K " CL_YL2 "%-8s" CL_WHT "%s", "Pool:", url_show);
     }
 
-    // Row 7: bottom border
-    tui_goto(0, 7);
-    tui_clear_row(7);
+    // Row 8: bottom border
+    tui_goto(0, 8);
+    tui_clear_row(8);
     tui_writef("\033[K" CL_CYN
            "================================================================================"
            CL_WHT);
 
-    // Row 8: blank separator
-    tui_goto(0, 8);
-    tui_clear_row(8);
+    // Row 9: blank separator
+    tui_goto(0, 9);
+    tui_clear_row(9);
     tui_writef("\033[K");
 }
 
@@ -4345,15 +4377,26 @@ int main(int argc, char *argv[])
 	rpc_pass = strdup("");
 
 #ifdef USE_CUDA
-	// Milestone 1: CUDA toolchain self-test. Enumerates NVIDIA devices and
-	// launches a trivial probe kernel. Failure here is non-fatal — the
-	// miner continues on the CPU paths.
+	// Enumerate CUDA devices and log each one through applog so the TUI
+	// log region shows them (stderr prints get swallowed by the TUI's
+	// screen clear). Runs once at startup, before option parsing.
 	{
 		int ngpu = 0;
 		gpu_enumerate_devices(&ngpu);
-		gpu_print_devices();
 		if (ngpu > 0) {
+			applog(LOG_INFO, "Detected %d CUDA device(s):", ngpu);
+			for (int gi = 0; gi < ngpu; gi++) {
+				char gname[128] = {0};
+				int smaj = 0, smin = 0, mem_mb = 0;
+				if (gpu_get_info(gi, gname, sizeof(gname),
+				                 &smaj, &smin, &mem_mb) == 0) {
+					applog(LOG_INFO, "  GPU #%d: %s (SM %d.%d, %d MB)",
+					       gi, gname, smaj, smin, mem_mb);
+				}
+			}
 			dgb_cuda_self_test();
+		} else {
+			applog(LOG_INFO, "No CUDA devices detected, running CPU path.");
 		}
 	}
 #endif
@@ -4438,9 +4481,8 @@ int main(int argc, char *argv[])
            } else {
                opt_n_threads = ngpu;
            }
-           fprintf(stderr, "GPU mode: spawning %d worker thread(s) "
-                   "(one per device, %d device(s) available)\n",
-                   opt_n_threads, ngpu);
+           applog(LOG_INFO, "GPU mode: %d worker thread(s), one per device"
+                  " (%d available)", opt_n_threads, ngpu);
        }
    }
 #endif

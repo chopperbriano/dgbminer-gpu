@@ -23,6 +23,7 @@
 int  g_gpu_device_map[DGB_MAX_GPUS] = { 0 };
 int  g_gpu_device_sm[DGB_MAX_GPUS]  = { 0 };
 int  g_gpu_active     = 0;
+static int  g_gpu_total    = 0;  // detected count, independent of -d
 static int  g_gpu_disabled = 0;
 
 #ifdef USE_CUDA
@@ -58,6 +59,7 @@ extern "C" int gpu_enumerate_devices(int *count)
         g_gpu_device_map[i] = i;
     }
     g_gpu_active = n;
+    g_gpu_total  = n;
     if (count) *count = n;
     return 0;
 #else
@@ -122,9 +124,33 @@ extern "C" int gpu_parse_device_list(const char *sel)
 extern "C" int  gpu_is_disabled(void)    { return g_gpu_disabled || g_gpu_active == 0; }
 extern "C" void gpu_set_disabled(int d)  { g_gpu_disabled = d ? 1 : 0; }
 extern "C" int  gpu_active_count(void)   { return g_gpu_disabled ? 0 : g_gpu_active; }
+extern "C" int  gpu_detected_count(void) { return g_gpu_total; }
 
 extern "C" int gpu_device_for_thread(int thr_id)
 {
     if (thr_id < 0 || thr_id >= g_gpu_active) return -1;
     return g_gpu_device_map[thr_id];
+}
+
+extern "C" int gpu_get_info(int idx, char *name_out, int name_len,
+                            int *sm_major, int *sm_minor, int *mem_mb)
+{
+#ifdef USE_CUDA
+    if (idx < 0 || idx >= g_gpu_active) return -1;
+    int dev_id = g_gpu_device_map[idx];
+    cudaDeviceProp p;
+    if (cudaGetDeviceProperties(&p, dev_id) != cudaSuccess) return -1;
+    if (name_out && name_len > 0) {
+        strncpy(name_out, p.name, name_len - 1);
+        name_out[name_len - 1] = '\0';
+    }
+    if (sm_major) *sm_major = p.major;
+    if (sm_minor) *sm_minor = p.minor;
+    if (mem_mb)   *mem_mb   = (int)(p.totalGlobalMem >> 20);
+    return 0;
+#else
+    (void)idx; (void)name_out; (void)name_len;
+    (void)sm_major; (void)sm_minor; (void)mem_mb;
+    return -1;
+#endif
 }

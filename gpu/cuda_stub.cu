@@ -39,6 +39,7 @@ extern "C" int dgb_cuda_self_test(void)
         return -1;
     }
 
-    fprintf(stderr, "[cuda_stub] CUDA self-test OK (%d device(s))\n", count);
+    // Silent on success — host code already logged the device list
+    // via applog before calling us.
     return 0;
 }

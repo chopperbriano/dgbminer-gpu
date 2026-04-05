@@ -44,10 +44,20 @@ void gpu_set_disabled(int disabled);
 // Number of active GPU threads (one per selected device).
 int gpu_active_count(void);
 
+// Total CUDA devices present on the host at enumerate time, regardless
+// of -d selection. Used by the TUI header to show "N active / M detected".
+int gpu_detected_count(void);
+
 // Return the CUDA device ordinal bound to worker slot `thr_id`, or -1
 // if the slot is out of range. Workers call cudaSetDevice on this
 // value before touching any GPU resources.
 int gpu_device_for_thread(int thr_id);
+
+// Fetch a device's display name, SM version, and memory size. Used by
+// the C host code to format startup log lines via applog. Returns 0
+// on success, -1 if idx is out of range or CUDA is not built-in.
+int gpu_get_info(int idx, char *name_out, int name_len,
+                 int *sm_major, int *sm_minor, int *mem_mb);
 
 #ifdef __cplusplus
 }
