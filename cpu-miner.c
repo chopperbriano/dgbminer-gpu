@@ -370,6 +370,19 @@ static void paint_status_header(void);
 void proper_exit(int reason)
 {
    if (opt_debug) applog(LOG_INFO,"Program exit");
+
+#ifdef USE_CUDA
+   // Signal all worker threads to break out of their scan loops, then
+   // give CUDA a beat to finish any pending kernel launches. Without
+   // this, exit() runs while a GPU worker is mid-kernel and the CUDA
+   // runtime's atexit cleanup crashes on a now-invalid context.
+   if (work_restart) {
+      for (int i = 0; i < opt_n_threads; i++)
+         work_restart[i].restart = 1;
+   }
+   Sleep(250);
+#endif
+
 #ifdef WIN32
    reset_status_region();
 	if (opt_background) {
