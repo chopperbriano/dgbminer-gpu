@@ -60,9 +60,39 @@ extern "C" int scanhash_odo( struct work *work, uint32_t max_nonce,
   return 0;
 }
 
+// CPU hash helper used by the GPU scanhash path for host-side verify of
+// winning nonces before submission. `data_be` must hold the 80-byte
+// header as 20 big-endian uint32_t words (same layout odo.cpp uses
+// internally). Result is written to `out` as 8 LE-view uint32_t words.
+extern "C" void odo_hash_80_cpu(uint32_t key, const uint32_t data_be[20],
+                                uint32_t out[8])
+{
+  char cipher[KeccakP800_stateSizeInBytes];
+  memset(cipher, 0, sizeof(cipher));
+  memcpy(cipher, data_be, 80);
+  cipher[80] = 1;
+  OdoCrypt(key).Encrypt(cipher, cipher);
+  KeccakP800_Permute_12rounds(cipher);
+  memcpy(out, cipher, 32);
+}
+
+#ifdef USE_CUDA
+extern "C" int  gpu_is_disabled(void);
+extern "C" int  scanhash_odo_gpu(struct work*, uint32_t, uint64_t*,
+                                 struct thr_info*);
+#endif
+
 extern "C" bool register_odo_algo( algo_gate_t* gate )
 {
   gate->miner_thread_init = &odo_miner_thread_init;
+#ifdef USE_CUDA
+  if (!gpu_is_disabled())
+    gate->scanhash = (int (*)(struct work*, uint32_t, uint64_t*,
+                              struct thr_info*))&scanhash_odo_gpu;
+  else
+    gate->scanhash = &scanhash_odo;
+#else
   gate->scanhash         = &scanhash_odo;
+#endif
   return true;
 };

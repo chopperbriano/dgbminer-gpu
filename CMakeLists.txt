@@ -76,6 +76,7 @@ set(DGB_SOURCES
     $<$<BOOL:${WITH_CUDA}>:algo/skein/skein-gpu.c>
     $<$<BOOL:${WITH_CUDA}>:algo/sha/sha256d-gpu.c>
     $<$<BOOL:${WITH_CUDA}>:algo/qubit/qubit-gpu.c>
+    $<$<BOOL:${WITH_CUDA}>:algo/odo/odo-gpu.c>
 
     algo/odo/KeccakP-800-reference.cpp
     algo/odo/odo.cpp
@@ -123,6 +124,8 @@ set(DGB_CUDA_SOURCES
     gpu/qubit/cuda_x11_simd512.cu
     gpu/qubit/cuda_x11_echo.cu
     gpu/qubit/qubit_gpu.cu
+    gpu/odo/odocrypt_gpu.cu
+    gpu/odo/odocrypt_build.cpp
 )
 
 if(WITH_CUDA)
