@@ -44,6 +44,11 @@ void gpu_set_disabled(int disabled);
 // Number of active GPU threads (one per selected device).
 int gpu_active_count(void);
 
+// Return the CUDA device ordinal bound to worker slot `thr_id`, or -1
+// if the slot is out of range. Workers call cudaSetDevice on this
+// value before touching any GPU resources.
+int gpu_device_for_thread(int thr_id);
+
 #ifdef __cplusplus
 }
 #endif

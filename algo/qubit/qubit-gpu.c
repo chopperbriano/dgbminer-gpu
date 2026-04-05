@@ -4,6 +4,8 @@
 #include "algo-gate-api.h"
 #include "gpu/qubit/qubit_gpu.h"
 
+extern int gpu_device_for_thread(int thr_id);
+
 #include <string.h>
 #include <stdint.h>
 
@@ -23,14 +25,13 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
     uint32_t n = first_nonce;
     int thr_id = mythr->id;
 
-    if (thr_id != 0) {
-        *hashes_done = 0;
-        Sleep(1000);
-        return 0;
-    }
-
     if (!g_inited[thr_id]) {
-        if (dgb_qubit_gpu_init(thr_id, 0, DGB_QUBIT_GPU_THROUGHPUT) != 0) {
+        int device_id = gpu_device_for_thread(thr_id);
+        if (device_id < 0) {
+            *hashes_done = 0;
+            return 0;
+        }
+        if (dgb_qubit_gpu_init(thr_id, device_id, DGB_QUBIT_GPU_THROUGHPUT) != 0) {
             *hashes_done = 0;
             return 0;
         }

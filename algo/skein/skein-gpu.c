@@ -6,6 +6,8 @@
 #include "algo-gate-api.h"
 #include "gpu/skein/skein_gpu.h"
 #include "gpu/gpu_manager.h"
+
+extern int gpu_device_for_thread(int thr_id);
 #include "sph_skein.h"
 #include "algo/sha/sha256-hash.h"
 
@@ -39,23 +41,15 @@ int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
     uint32_t n = first_nonce;
     int thr_id = mythr->id;
 
-    // Milestone 2 limitation: single GPU on worker thread 0 only. Other
-    // worker threads idle-spin (they were started for the CPU path and
-    // can't safely share the single CUDA context we create on thread 0).
-    // Multi-GPU with per-thread device binding comes in Milestone 3.
-    if (thr_id != 0) {
-        *hashes_done = 0;
-        // Slow down the busy-loop so it doesn't peg a CPU core.
-        Sleep(1000);
-        return 0;
-    }
-
-    // One-shot init for this worker thread.
+    // One-shot init for this worker thread. Each GPU worker is pinned
+    // to its own CUDA device via gpu_device_for_thread(thr_id).
     if (!g_skein_gpu_inited[thr_id]) {
-        // Device ordinal for this worker. For single-GPU Milestone 2 we
-        // pin every thread to device 0; multi-GPU will come in M3 with
-        // a per-thread device_id derived from device_map[].
-        if (dgb_skein_gpu_init(thr_id, 0, DGB_SKEIN_GPU_THROUGHPUT) != 0) {
+        int device_id = gpu_device_for_thread(thr_id);
+        if (device_id < 0) {
+            *hashes_done = 0;
+            return 0;
+        }
+        if (dgb_skein_gpu_init(thr_id, device_id, DGB_SKEIN_GPU_THROUGHPUT) != 0) {
             // Fallback: reject this scan — the CPU path will be used
             // on the next work item if the user passes --no-gpu.
             *hashes_done = 0;

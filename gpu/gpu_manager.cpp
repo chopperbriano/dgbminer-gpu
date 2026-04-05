@@ -16,11 +16,32 @@
 #endif
 
 // Global device table referenced by ported ccminer kernels.
-// (ccminer_compat.cpp will declare the ccminer-named aliases against these.)
+// device_map is indexed by *slot* (worker thread id) and holds the
+// physical CUDA device ordinal. device_sm is indexed by *physical*
+// device ordinal (ccminer's convention) — lookup is
+// device_sm[device_map[thr_id]].
 int  g_gpu_device_map[DGB_MAX_GPUS] = { 0 };
 int  g_gpu_device_sm[DGB_MAX_GPUS]  = { 0 };
 int  g_gpu_active     = 0;
 static int  g_gpu_disabled = 0;
+
+#ifdef USE_CUDA
+// Populate g_gpu_device_sm[] for every physical device on the host.
+static void populate_device_sm_table(void)
+{
+    int total = 0;
+    if (cudaGetDeviceCount(&total) != cudaSuccess) return;
+    if (total > DGB_MAX_GPUS) total = DGB_MAX_GPUS;
+    for (int i = 0; i < total; i++) {
+        cudaDeviceProp prop;
+        if (cudaGetDeviceProperties(&prop, i) == cudaSuccess) {
+            g_gpu_device_sm[i] = prop.major * 100 + prop.minor * 10;
+        }
+    }
+}
+#else
+static void populate_device_sm_table(void) {}
+#endif
 
 extern "C" int gpu_enumerate_devices(int *count)
 {
@@ -32,12 +53,9 @@ extern "C" int gpu_enumerate_devices(int *count)
         return -1;
     }
     if (n > DGB_MAX_GPUS) n = DGB_MAX_GPUS;
+    populate_device_sm_table();
     for (int i = 0; i < n; i++) {
         g_gpu_device_map[i] = i;
-        cudaDeviceProp prop;
-        if (cudaGetDeviceProperties(&prop, i) == cudaSuccess) {
-            g_gpu_device_sm[i] = prop.major * 100 + prop.minor * 10;
-        }
     }
     g_gpu_active = n;
     if (count) *count = n;
@@ -96,13 +114,7 @@ extern "C" int gpu_parse_device_list(const char *sel)
     g_gpu_active = count;
 
 #ifdef USE_CUDA
-    // Populate SM values for the selected devices.
-    for (int i = 0; i < count; i++) {
-        cudaDeviceProp p;
-        if (cudaGetDeviceProperties(&p, g_gpu_device_map[i]) == cudaSuccess) {
-            g_gpu_device_sm[i] = p.major * 100 + p.minor * 10;
-        }
-    }
+    populate_device_sm_table();
 #endif
     return count;
 }
@@ -110,3 +122,9 @@ extern "C" int gpu_parse_device_list(const char *sel)
 extern "C" int  gpu_is_disabled(void)    { return g_gpu_disabled || g_gpu_active == 0; }
 extern "C" void gpu_set_disabled(int d)  { g_gpu_disabled = d ? 1 : 0; }
 extern "C" int  gpu_active_count(void)   { return g_gpu_disabled ? 0 : g_gpu_active; }
+
+extern "C" int gpu_device_for_thread(int thr_id)
+{
+    if (thr_id < 0 || thr_id >= g_gpu_active) return -1;
+    return g_gpu_device_map[thr_id];
+}

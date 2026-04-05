@@ -4416,6 +4416,25 @@ int main(int argc, char *argv[])
    ccminer_compat_sync(opt_benchmark ? 1 : 0, opt_quiet ? 1 : 0,
                        opt_debug ? 1 : 0,
                        have_stratum ? 1 : 0, have_longpoll ? 1 : 0);
+
+   // Multi-GPU: spawn one worker thread per active CUDA device. Each
+   // worker pins itself to device_map[thr_id] at scanhash init time
+   // and owns its own CUDA context on that device. The existing nonce
+   // partitioning in miner_thread() gives each thread a distinct
+   // 1/N-th slice of the 32-bit nonce space.
+   //
+   // If the user passed -t N, we honor it as a cap: use min(N, ngpu).
+   // Otherwise opt_n_threads defaults to num_cpus and we clamp to ngpu.
+   if (!gpu_is_disabled()) {
+       int ngpu = gpu_active_count();
+       if (ngpu > 0) {
+           int want = (opt_n_threads < ngpu) ? opt_n_threads : ngpu;
+           opt_n_threads = want;
+           fprintf(stderr, "GPU mode: spawning %d worker thread(s) "
+                   "(one per device, %d device(s) available)\n",
+                   opt_n_threads, ngpu);
+       }
+   }
 #endif
 
    // need to register to get algo optimizations for cpu capabilities
