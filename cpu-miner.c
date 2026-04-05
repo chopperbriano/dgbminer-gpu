@@ -119,6 +119,7 @@ char* opt_param_key = NULL;
 int opt_param_n = 0;
 int opt_param_r = 0;
 int opt_n_threads = 0;
+static int opt_n_threads_user_set = 0;  // 1 if -t was explicitly passed
 BOOL  opt_sapling = FALSE;
 static uint64_t opt_affinity = 0xFFFFFFFFFFFFFFFFULL;  // default, use all cores
 int opt_priority = 0;  // deprecated
@@ -3374,6 +3375,7 @@ void parse_arg(int key, char *arg )
 		if (v < 0 || v > 9999) /* sanity check */
 			show_usage_and_exit(1);
 		opt_n_threads = v;
+		opt_n_threads_user_set = 1;
 		break;
 	case 'u':  // user
 		free(rpc_user);
@@ -4423,13 +4425,19 @@ int main(int argc, char *argv[])
    // partitioning in miner_thread() gives each thread a distinct
    // 1/N-th slice of the 32-bit nonce space.
    //
-   // If the user passed -t N, we honor it as a cap: use min(N, ngpu).
-   // Otherwise opt_n_threads defaults to num_cpus and we clamp to ngpu.
+   // If the user passed -t N explicitly, we honor it as a cap
+   // (min(N, ngpu)). Otherwise we set opt_n_threads = ngpu — GPU worker
+   // count must NOT be capped by num_cpus since a host with few CPU
+   // cores can easily drive many GPU contexts (each pthread blocks on
+   // its own CUDA stream).
    if (!gpu_is_disabled()) {
        int ngpu = gpu_active_count();
        if (ngpu > 0) {
-           int want = (opt_n_threads < ngpu) ? opt_n_threads : ngpu;
-           opt_n_threads = want;
+           if (opt_n_threads_user_set) {
+               if (opt_n_threads > ngpu) opt_n_threads = ngpu;
+           } else {
+               opt_n_threads = ngpu;
+           }
            fprintf(stderr, "GPU mode: spawning %d worker thread(s) "
                    "(one per device, %d device(s) available)\n",
                    opt_n_threads, ngpu);
