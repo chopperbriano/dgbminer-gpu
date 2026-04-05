@@ -69,7 +69,10 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
     // Logged via applog once on first call of this thread.
     {
         static int g_parity_logged[16] = { 0 };
-        if (!g_parity_logged[thr_id]) {
+        // Only log once real stratum work has arrived (pdata[17] is
+        // the ntime — zero means we're either in benchmark mode or
+        // before the first job).
+        if (!g_parity_logged[thr_id] && pdata[17] != 0) {
             g_parity_logged[thr_id] = 1;
             // CPU reference for nonce 0 (no bswap — canonical LE bytes).
             uint32_t check_hdr[20];
