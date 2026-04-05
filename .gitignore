@@ -1,0 +1,58 @@
+# Prerequisites
+*.d
+
+# Compiled Object files
+*.slo
+*.lo
+*.o
+*.obj
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Compiled Dynamic libraries
+*.so
+*.dylib
+*.dll
+
+# Fortran module files
+*.mod
+*.smod
+
+# Compiled Static libraries
+*.lai
+*.la
+*.a
+*.lib
+
+# Executables
+*.exe
+*.out
+*.app
+
+# CMake build output
+/build/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+
+# Visual Studio editor/debug artifacts
+.vs/
+*.pdb
+*.idb
+*.ilk
+*.ipch
+*.log
+*.user
+
+# Keep prebuilt third-party libs under compat/lib/
+!compat/lib/**/*.lib
+!compat/lib/**/*.dll
+!compat/lib/**/*.a
+
+# Runtime diagnostic files
+dgbminergpu_tui.log
+dgbminergpu_applog.log
+dgbminergpu_boot.log
