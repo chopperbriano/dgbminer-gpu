@@ -47,14 +47,13 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
         g_inited[thr_id] = 1;
     }
 
-    // Upload raw pdata; the GPU kernel treats each word as big-endian
-    // when packing bytes, matching the CPU reference's
-    // (bswap_32 + memcpy) layout exactly. For the key derivation we
-    // still need the bswapped ntime value (same as data[17] on CPU).
-    uint32_t ntime_be = pdata[17];
-    ntime_be = ((ntime_be & 0xffu) << 24) | ((ntime_be & 0xff00u) << 8) |
-               ((ntime_be & 0xff0000u) >> 8) | ((ntime_be & 0xff000000u) >> 24);
-    uint32_t key = odo_key_for(ntime_be);
+    // pdata[17] already holds the ntime VALUE (le32dec'd from stratum's
+    // LE nTime bytes at build_block_header time), so feed it to OdoKey
+    // directly — no bswap. The inherited CPU reference's `data[17]`
+    // (= bswap(pdata[17])) would compute a completely different key
+    // from what DGB core derives, which likely explains the pool's
+    // share rejections.
+    uint32_t key = odo_key_for(pdata[17]);
     if (!g_key_valid[thr_id] || g_cur_key[thr_id] != key) {
         dgb_odo_build_tables(&g_tables, key);
         dgb_odo_gpu_set_tables(&g_tables, sizeof(g_tables));
@@ -80,6 +79,8 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
             odo_hash_80_cpu(key, check_hdr, cpu_hash);
             uint32_t gpu_hash[8];
             dgb_odo_gpu_hash_one(0, gpu_hash);
+            applog(LOG_INFO, "[odo-gpu] ntime=%08x key=%08x",
+                   pdata[17], key);
             applog(LOG_INFO, "[odo-gpu] CPU h(n=0)= %08x %08x %08x %08x %08x %08x %08x %08x",
                    cpu_hash[0], cpu_hash[1], cpu_hash[2], cpu_hash[3],
                    cpu_hash[4], cpu_hash[5], cpu_hash[6], cpu_hash[7]);
