@@ -51,6 +51,7 @@ set(DGB_SOURCES
     util.c
 
     algo/cubehash/cubehash_sse2.c
+    algo/cubehash/sph_cubehash.c
     algo/echo/sph_echo.c
     algo/luffa/luffa_for_sse2.c
     algo/qubit/qubit-gate.c
@@ -73,6 +74,8 @@ set(DGB_SOURCES
     # references it under #ifdef USE_CUDA). Kept in the main source list
     # so the C adapter always links alongside the CPU skein.
     $<$<BOOL:${WITH_CUDA}>:algo/skein/skein-gpu.c>
+    $<$<BOOL:${WITH_CUDA}>:algo/sha/sha256d-gpu.c>
+    $<$<BOOL:${WITH_CUDA}>:algo/qubit/qubit-gpu.c>
 
     algo/odo/KeccakP-800-reference.cpp
     algo/odo/odo.cpp
@@ -112,6 +115,14 @@ set(DGB_CUDA_SOURCES
     gpu/skein/cuda_skein512.cu
     gpu/skein/cuda_skeincoin.cu
     gpu/skein/skein_gpu.cu
+    gpu/sha256/cuda_sha256d.cu
+    gpu/sha256/sha256d_gpu.cu
+    gpu/qubit/qubit_luffa512.cu
+    gpu/qubit/cuda_x11_cubehash512.cu
+    gpu/qubit/cuda_x11_shavite512.cu
+    gpu/qubit/cuda_x11_simd512.cu
+    gpu/qubit/cuda_x11_echo.cu
+    gpu/qubit/qubit_gpu.cu
 )
 
 if(WITH_CUDA)

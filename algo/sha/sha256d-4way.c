@@ -271,9 +271,21 @@ int scanhash_sha256d_4way( struct work *work, const uint32_t max_nonce,
 #endif
 
 
+#ifdef USE_CUDA
+#include "gpu/gpu_manager.h"
+extern int scanhash_sha256d_gpu(struct work*, uint32_t, uint64_t*,
+                                struct thr_info*);
+#endif
+
 bool register_sha256d_algo( algo_gate_t* gate )
 {
    gate->optimizations = SSE2_OPT | AVX2_OPT | AVX512_OPT;
+#ifdef USE_CUDA
+   if (!gpu_is_disabled()) {
+      gate->scanhash = (void*)&scanhash_sha256d_gpu;
+      return true;
+   }
+#endif
 #if defined(SHA256D_16WAY)
    gate->scanhash = (void*)&scanhash_sha256d_16way;
 #elif defined(SHA256D_8WAY)
@@ -281,7 +293,7 @@ bool register_sha256d_algo( algo_gate_t* gate )
 #elif defined(SHA256D_4WAY)
    gate->scanhash = (void*)&scanhash_sha256d_4way;
 #endif
-   
+
 //   gate->hash     = (void*)&sha256d;
    return true;
 };
