@@ -48,11 +48,15 @@ void dgb_odo_run_test_vector(void)
         fprintf(stdout, "%02x", (uint8_t)((data_le[i/4] >> ((i%4)*8)) & 0xff));
     fprintf(stdout, "\n");
 
-    // Both paths take uint32[20] and memcpy / byte-unpack to produce
-    // the same cipher[0..79] byte sequence. Passing data_le to both
-    // gives identical input to both hashes.
+    // The GPU hash_one kernel puts `nonce` in bytes 76..79 of cipher,
+    // overwriting whatever was at data_le[19]. For an apples-to-apples
+    // CPU compare we must do the same: zero out word 19 since we call
+    // hash_one(nonce=0).
+    uint32_t data_le_n0[20];
+    memcpy(data_le_n0, data_le, sizeof(data_le_n0));
+    data_le_n0[19] = 0;
     uint32_t cpu_hash[8];
-    odo_hash_80_cpu(key, data_le, cpu_hash);
+    odo_hash_80_cpu(key, data_le_n0, cpu_hash);
     print_hash("CPU:", cpu_hash);
 
     // Diff-check dgb_odo_build_tables vs OdoCrypt's own constructor.
