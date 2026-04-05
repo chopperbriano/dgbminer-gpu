@@ -59,6 +59,9 @@
 //#include "miner.h"
 #include "algo-gate-api.h"
 #include "multialgo.h"
+#ifdef USE_CUDA
+#include "gpu_manager.h"
+#endif
 
 #ifdef WIN32
 #include "compat/winansi.h"
@@ -4323,6 +4326,20 @@ int main(int argc, char *argv[])
 
 	rpc_user = strdup("");
 	rpc_pass = strdup("");
+
+#ifdef USE_CUDA
+	// Milestone 1: CUDA toolchain self-test. Enumerates NVIDIA devices and
+	// launches a trivial probe kernel. Failure here is non-fatal — the
+	// miner continues on the CPU paths.
+	{
+		int ngpu = 0;
+		gpu_enumerate_devices(&ngpu);
+		gpu_print_devices();
+		if (ngpu > 0) {
+			dgb_cuda_self_test();
+		}
+	}
+#endif
 
 #if defined(WIN32)
 

@@ -1,0 +1,46 @@
+// dgbminergpu GPU manager — public API for CUDA device management
+// and CLI option parsing. This header is safe to include from C and C++.
+
+#ifndef DGB_GPU_MANAGER_H
+#define DGB_GPU_MANAGER_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Maximum number of GPUs we support simultaneously. Matches ccminer's
+// convention so ported kernels can use MAX_GPUS-indexed arrays verbatim.
+#define DGB_MAX_GPUS 16
+
+// Probe the system for CUDA devices. Safe to call when built with or
+// without CUDA — returns 0 and sets *count to 0 on a CPU-only build.
+// Returns: 0 on success, -1 if CUDA runtime failed to initialize.
+int gpu_enumerate_devices(int *count);
+
+// Print a summary of detected GPUs to the log (name, CC, memory).
+void gpu_print_devices(void);
+
+// Parse a device selection string like "0,2,3" into the active
+// device_map[]. If sel is NULL or empty, uses all detected devices.
+// Returns: number of devices selected, or -1 on parse error.
+int gpu_parse_device_list(const char *sel);
+
+// CUDA toolchain self-test: enumerates devices, launches a trivial
+// probe kernel, verifies the round-trip. Returns 0 on success.
+int dgb_cuda_self_test(void);
+
+// True if --no-gpu was passed (or no CUDA device is present).
+bool gpu_is_disabled(void);
+void gpu_set_disabled(bool disabled);
+
+// Number of active GPU threads (one per selected device).
+int gpu_active_count(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // DGB_GPU_MANAGER_H

@@ -1,5 +1,19 @@
 cmake_minimum_required(VERSION 3.20)
-project(dgbminergpu_windows LANGUAGES C CXX)
+
+# ---------------------------------------------------------------------------
+# CUDA support (optional). Enable with -DWITH_CUDA=ON (default).
+# Requires NVIDIA CUDA Toolkit 11.x or 12.x and a matching MSVC host compiler.
+# Set CUDA_ARCHS to a semicolon-separated list of compute capabilities.
+# Defaults cover Maxwell through Ada Lovelace (GTX 9xx through RTX 40xx).
+# ---------------------------------------------------------------------------
+option(WITH_CUDA "Build with NVIDIA CUDA GPU support" ON)
+set(CUDA_ARCHS "50;60;70;75;80;86;89" CACHE STRING "CUDA compute capabilities to target")
+
+if(WITH_CUDA)
+    project(dgbminergpu_windows LANGUAGES C CXX CUDA)
+else()
+    project(dgbminergpu_windows LANGUAGES C CXX)
+endif()
 
 # Windows x64 only
 if(NOT WIN32)
@@ -13,6 +27,12 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(WITH_CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    set(CMAKE_CUDA_ARCHITECTURES ${CUDA_ARCHS})
+endif()
 
 # Default to Release when unspecified (matches single-config generators like Ninja)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -74,8 +94,38 @@ set(DGB_SOURCES
     compat/jansson/value.c
 )
 
+# ---------------------------------------------------------------------------
+# CUDA sources (kernels + host glue). Only compiled when WITH_CUDA=ON.
+# Milestone 1: toolchain-probe stub only. Full algo kernels are staged
+# under gpu/skein/ (ported from tpruvot/ccminer GPLv3) and will be
+# activated in Milestone 2 once the compat shim lands.
+# ---------------------------------------------------------------------------
+set(DGB_CUDA_SOURCES
+    gpu/gpu_manager.cpp
+    gpu/cuda_stub.cu
+)
+
+if(WITH_CUDA)
+    list(APPEND DGB_SOURCES ${DGB_CUDA_SOURCES})
+endif()
+
 add_executable(dgbminergpu ${DGB_SOURCES})
 set_target_properties(dgbminergpu PROPERTIES OUTPUT_NAME "dgbminergpuwindows")
+
+if(WITH_CUDA)
+    target_compile_definitions(dgbminergpu PRIVATE USE_CUDA=1)
+    set_target_properties(dgbminergpu PROPERTIES
+        CUDA_SEPARABLE_COMPILATION OFF
+        CUDA_RESOLVE_DEVICE_SYMBOLS ON
+    )
+    # Silence noisy nvcc warnings and enable fast math in Release.
+    target_compile_options(dgbminergpu PRIVATE
+        $<$<COMPILE_LANGUAGE:CUDA>:--use_fast_math>
+        $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/wd4005,/wd4018,/wd4244,/wd4267>
+        $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CONFIG:Release>>:-O3>
+        $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CONFIG:Release>>:-Xptxas=-O3>
+    )
+endif()
 
 # ---------------------------------------------------------------------------
 # Includes
@@ -191,10 +241,22 @@ endif()
 target_link_libraries(dgbminergpu PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 
 # ---------------------------------------------------------------------------
+# CUDA runtime linkage
+# ---------------------------------------------------------------------------
+if(WITH_CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    target_link_libraries(dgbminergpu PRIVATE CUDA::cudart CUDA::cuda_driver)
+    target_include_directories(dgbminergpu PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/gpu
+    )
+    message(STATUS "dgbminergpu: CUDA enabled, architectures=${CMAKE_CUDA_ARCHITECTURES}, toolkit=${CUDAToolkit_VERSION}")
+endif()
+
+# ---------------------------------------------------------------------------
 # Copy pthread DLL next to the exe at build time (runtime dep of pthreadVC3)
 # ---------------------------------------------------------------------------
 # Note: pthreadVC3.lib is an import lib; if no DLL is needed (static) this is a no-op.
 # pthreads4w ships both flavors; the .lib here is the static one when paired with
 # PTW32_STATIC_LIB. Leaving this here as a safety net for future switches.
 
-message(STATUS "dgbminergpu: Windows x64 Release build configured (AVX2, LTCG, /O2)")
+message(STATUS "dgbminergpu: Windows x64 Release build configured (LTCG, /O2)")
