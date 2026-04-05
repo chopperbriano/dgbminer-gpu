@@ -3973,7 +3973,7 @@ static void tui_paint_header(void)
         const char *rpc_txt = ma_is_disconnected() ? "DISCONNECTED"
                                                    : "CONNECTED   ";
         tui_writef(" " CL_GRN "dgbminergpu for Windows 1.2" CL_WHT
-               " - DigiByte (testnet)   "
+               " - DigiByte   "
                "RPC: %s%s" CL_WHT "   "
                "Level: %s%s" CL_WHT,
                rpc_col, rpc_txt,
