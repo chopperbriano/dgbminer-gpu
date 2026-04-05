@@ -61,6 +61,10 @@
 #include "multialgo.h"
 #ifdef USE_CUDA
 #include "gpu_manager.h"
+// Declared in gpu/ccminer_compat.h but that header pulls in CUDA runtime
+// types, so forward-declare here to keep the C host code CUDA-free.
+extern void ccminer_compat_sync(int benchmark, int quiet, int debug,
+                                int stratum, int longpoll);
 #endif
 
 #ifdef WIN32
@@ -226,7 +230,7 @@ static char const short_options[] =
 #ifdef HAVE_SYSLOG_H
 	"S"
 #endif
-	"a:b:Bc:CDf:hK:m:n:N:p:Px:qr:R:s:t:T:o:u:O:V";
+	"a:b:Bc:CDd:f:hK:m:n:N:p:Px:qr:R:s:t:T:o:u:O:V";
 
 static __declspec(align(64)) struct work g_work /*__attribute__ ((aligned (64)))*/ = {{ 0 }};
 time_t g_work_time = 0;
@@ -3476,6 +3480,17 @@ void parse_arg(int key, char *arg )
 		free(opt_cert);
 		opt_cert = strdup(arg);
 		break;
+#ifdef USE_CUDA
+	case 1100:  // --no-gpu
+		gpu_set_disabled(1);
+		break;
+	case 'd':   // --devices=0,1,2
+		if (gpu_parse_device_list(arg) < 0) {
+			fprintf(stderr, "Invalid --devices value: %s\n", arg);
+			exit(1);
+		}
+		break;
+#endif
 	case 1002:  // no-color
 		use_colors = FALSE;
 		break;
@@ -4394,10 +4409,19 @@ int main(int argc, char *argv[])
    if ( opt_time_limit )
       time_limit_stop = (unsigned int)time(NULL) + opt_time_limit;
 
+#ifdef USE_CUDA
+   // Propagate host BOOL option values into the ccminer compat shim so
+   // GPU kernels see the right settings. Must happen BEFORE register_algo_gate
+   // since the gate routes to GPU scanhash when gpu_is_disabled() is false.
+   ccminer_compat_sync(opt_benchmark ? 1 : 0, opt_quiet ? 1 : 0,
+                       opt_debug ? 1 : 0,
+                       have_stratum ? 1 : 0, have_longpoll ? 1 : 0);
+#endif
+
    // need to register to get algo optimizations for cpu capabilities
    // but that causes registration logs before cpu capabilities is output.
    // Would need to split register function into 2 parts. First part sets algo
-   // optimizations but no logging, second part does any logging.   
+   // optimizations but no logging, second part does any logging.
    if ( !register_algo_gate( opt_algo, &algo_gate ) )  exit(1);
 
    if ( !check_cpu_capability() ) exit(1);

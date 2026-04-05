@@ -4,8 +4,7 @@
 #include <stdio.h>
 #include <memory.h>
 
-#include "miner.h"
-
+#include "ccminer_compat.h"
 #include "cuda_helper.h"
 
 __constant__ uint32_t pTarget[8]; // 32 bytes

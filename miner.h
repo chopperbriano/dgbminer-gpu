@@ -678,6 +678,8 @@ Options:\n\
       --no-redirect     ignore requests to change the URL of the mining server\n\
   -q, --quiet           reduce log verbosity\n\
       --no-color        disable colored output\n\
+      --no-gpu          disable GPU mining (use CPU path for all algos)\n\
+  -d, --devices=N[,N..] CUDA device ordinals to use (default: all detected)\n\
   -D, --debug           enable debug output\n\
   -P, --protocol-dump   verbose dump of protocol-level activities\n"
 #ifdef HAVE_SYSLOG_H
@@ -767,6 +769,8 @@ static struct option const options[] = {
         { "data-file", 1, NULL, 1027 },
         { "verify", 0, NULL, 1028 },
         { "stratum-keepalive", 0, NULL, 1029 },
+        { "no-gpu", 0, NULL, 1100 },
+        { "devices", 1, NULL, 'd' },
         { "version", 0, NULL, 'V' },
         { 0, 0, 0, 0 }
 };

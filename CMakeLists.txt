@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.20)
 # Defaults cover Maxwell through Ada Lovelace (GTX 9xx through RTX 40xx).
 # ---------------------------------------------------------------------------
 option(WITH_CUDA "Build with NVIDIA CUDA GPU support" ON)
-set(CUDA_ARCHS "50;60;70;75;80;86;89" CACHE STRING "CUDA compute capabilities to target")
+set(CUDA_ARCHS "50;60;61;70;75;80;86;89" CACHE STRING "CUDA compute capabilities to target")
 
 if(WITH_CUDA)
     project(dgbminergpu_windows LANGUAGES C CXX CUDA)
@@ -69,6 +69,11 @@ set(DGB_SOURCES
     algo/skein/skein.c
     algo/skein/sph_skein.c
 
+    # GPU scanhash adapter (no-op when WITH_CUDA=OFF; skein-gate.c only
+    # references it under #ifdef USE_CUDA). Kept in the main source list
+    # so the C adapter always links alongside the CPU skein.
+    $<$<BOOL:${WITH_CUDA}>:algo/skein/skein-gpu.c>
+
     algo/odo/KeccakP-800-reference.cpp
     algo/odo/odo.cpp
     algo/odo/odocrypt.cpp
@@ -96,13 +101,17 @@ set(DGB_SOURCES
 
 # ---------------------------------------------------------------------------
 # CUDA sources (kernels + host glue). Only compiled when WITH_CUDA=ON.
-# Milestone 1: toolchain-probe stub only. Full algo kernels are staged
-# under gpu/skein/ (ported from tpruvot/ccminer GPLv3) and will be
-# activated in Milestone 2 once the compat shim lands.
+# Kernel .cu files ported verbatim from tpruvot/ccminer (GPLv3), with a
+# thin ccminer_compat shim providing the runtime symbols they reference.
 # ---------------------------------------------------------------------------
 set(DGB_CUDA_SOURCES
     gpu/gpu_manager.cpp
+    gpu/ccminer_compat.cpp
     gpu/cuda_stub.cu
+    gpu/cuda_checkhash.cu
+    gpu/skein/cuda_skein512.cu
+    gpu/skein/cuda_skeincoin.cu
+    gpu/skein/skein_gpu.cu
 )
 
 if(WITH_CUDA)
