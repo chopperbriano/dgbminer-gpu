@@ -76,6 +76,23 @@ extern "C" void odo_hash_80_cpu(uint32_t key, const uint32_t data_be[20],
   memcpy(out, cipher, 32);
 }
 
+// Diagnostic helper that copies an OdoCrypt's internal tables into a
+// DgbOdoTables-shaped layout for diff-checking against the GPU builder.
+#include "gpu/odo/odocrypt_gpu.h"
+extern "C" void odo_snapshot_cpu_tables(uint32_t key, struct DgbOdoTables *out)
+{
+  OdoCrypt c(key);
+  // Copy the exact fields OdoCrypt builds.
+  memcpy(out->sbox1, c.Sbox1, sizeof(c.Sbox1));
+  memcpy(out->sbox2, c.Sbox2, sizeof(c.Sbox2));
+  for (int p = 0; p < 2; p++) {
+    memcpy(out->pbox[p].mask,     c.Permutation[p].mask,     sizeof(c.Permutation[p].mask));
+    memcpy(out->pbox[p].rotation, c.Permutation[p].rotation, sizeof(c.Permutation[p].rotation));
+  }
+  memcpy(out->rotations, c.Rotations, sizeof(c.Rotations));
+  memcpy(out->roundKey,  c.RoundKey,  sizeof(c.RoundKey));
+}
+
 #ifdef USE_CUDA
 extern "C" int  gpu_is_disabled(void);
 extern "C" int  scanhash_odo_gpu(struct work*, uint32_t, uint64_t*,

@@ -55,9 +55,47 @@ void dgb_odo_run_test_vector(void)
     odo_hash_80_cpu(key, data_le, cpu_hash);
     print_hash("CPU:", cpu_hash);
 
+    // Diff-check dgb_odo_build_tables vs OdoCrypt's own constructor.
+    {
+        extern void odo_snapshot_cpu_tables(uint32_t key, struct DgbOdoTables *out);
+        struct DgbOdoTables mine, theirs;
+        dgb_odo_build_tables(&mine, key);
+        odo_snapshot_cpu_tables(key, &theirs);
+        int diff = memcmp(&mine, &theirs, sizeof(mine));
+        if (diff == 0) {
+            fprintf(stdout, "my builder vs OdoCrypt: identical\n");
+        } else {
+            fprintf(stdout, "my builder vs OdoCrypt: DIFFERENT (!!)\n");
+            const uint8_t *a = (const uint8_t*)&mine;
+            const uint8_t *b = (const uint8_t*)&theirs;
+            for (size_t i = 0; i < sizeof(mine); i++) {
+                if (a[i] != b[i]) {
+                    fprintf(stdout, "  first diff at byte %zu: mine=0x%02x theirs=0x%02x\n",
+                            i, a[i], b[i]);
+                    // Print surrounding 16 bytes of both for context.
+                    size_t start = i > 8 ? i - 8 : 0;
+                    fprintf(stdout, "  mine[%zu..]:", start);
+                    for (int k = 0; k < 16 && start + k < sizeof(mine); k++)
+                        fprintf(stdout, " %02x", a[start+k]);
+                    fprintf(stdout, "\n  theirs[%zu..]:", start);
+                    for (int k = 0; k < 16 && start + k < sizeof(mine); k++)
+                        fprintf(stdout, " %02x", b[start+k]);
+                    fprintf(stdout, "\n");
+                    break;
+                }
+            }
+        }
+    }
+
 #ifdef USE_CUDA
     // GPU path uses the LE-canonical layout, so feed data_le directly.
     // Requires the OdoCrypt tables for `key` to be on the device first.
+    // Bind this thread to device 0 before any cuda* calls.
+    {
+        extern int cudaSetDevice(int);
+        int rc = cudaSetDevice(0);
+        fprintf(stdout, "cudaSetDevice(0) rc=%d\n", rc);
+    }
     DgbOdoTables tables;
     dgb_odo_build_tables(&tables, key);
 

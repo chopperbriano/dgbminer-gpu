@@ -375,7 +375,9 @@ extern "C" void dgb_odo_gpu_free(int thr_id)
 // time the 24 h ntime-derived key changes.
 extern "C" void dgb_odo_gpu_set_tables(const void *tables, size_t nbytes)
 {
-    cudaMemcpyToSymbol(d_odo, tables, nbytes, 0, cudaMemcpyHostToDevice);
+    cudaError_t e = cudaMemcpyToSymbol(d_odo, tables, nbytes, 0, cudaMemcpyHostToDevice);
+    if (e != cudaSuccess)
+        fprintf(stderr, "[odo] cudaMemcpyToSymbol(d_odo) failed: %s\n", cudaGetErrorString(e));
 }
 
 // Diagnostic: copy __constant__ d_odo back to a host buffer so we can
@@ -383,7 +385,9 @@ extern "C" void dgb_odo_gpu_set_tables(const void *tables, size_t nbytes)
 // differ between host and device, this will show where.
 extern "C" void dgb_odo_gpu_readback_tables(void *out, size_t nbytes)
 {
-    cudaMemcpyFromSymbol(out, d_odo, nbytes, 0, cudaMemcpyDeviceToHost);
+    cudaError_t e = cudaMemcpyFromSymbol(out, d_odo, nbytes, 0, cudaMemcpyDeviceToHost);
+    if (e != cudaSuccess)
+        fprintf(stderr, "[odo] cudaMemcpyFromSymbol(d_odo) failed: %s\n", cudaGetErrorString(e));
 }
 
 // Report sizeof(OdoGpuTables) as the device TU sees it. Host compares

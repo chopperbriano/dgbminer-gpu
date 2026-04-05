@@ -14,7 +14,9 @@ public:
     // Block size, in bytes
     const static int DIGEST_SIZE = 80;
 
-private:
+// Expose everything so dgbminergpu's GPU builder can diff-check its
+// table output against the canonical constructor's output.
+public:
     // Number of rounds.
     const static int ROUNDS = 84;
     // Odo utilizes two sbox sizes - 6-bit sboxes, which are ideally suited for
@@ -49,7 +51,7 @@ public:
     // test-only, proves that this really is a permutation function
     void Decrypt(char plain[DIGEST_SIZE], const char cipher[DIGEST_SIZE]) const;
 
-private:
+public:
     struct Pbox
     {
         uint64_t mask[PBOX_SUBROUNDS][STATE_SIZE/2];
@@ -61,6 +63,7 @@ private:
     Pbox Permutation[2];
     int Rotations[ROTATION_COUNT];
     uint16_t RoundKey[ROUNDS];
+private:
 
     // Pack/unpack bytes into internal state
     static void Unpack(uint64_t state[STATE_SIZE], const char bytes[DIGEST_SIZE]);
