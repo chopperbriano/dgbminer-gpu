@@ -81,6 +81,7 @@ set(DGB_SOURCES
     algo/odo/KeccakP-800-reference.cpp
     algo/odo/odo.cpp
     algo/odo/odocrypt.cpp
+    algo/odo/odo-test.c
 
     compat/getopt/getopt_long.c
     compat/winansi.c

@@ -771,6 +771,7 @@ static struct option const options[] = {
         { "stratum-keepalive", 0, NULL, 1029 },
         { "no-gpu", 0, NULL, 1100 },
         { "devices", 1, NULL, 'd' },
+        { "odo-test", 0, NULL, 1101 },
         { "version", 0, NULL, 'V' },
         { 0, 0, 0, 0 }
 };

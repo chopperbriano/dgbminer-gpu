@@ -1,0 +1,76 @@
+// Self-contained odocrypt test vector. Exercises the CPU reference in
+// algo/odo/odocrypt.cpp and, when available, the GPU kernel in
+// gpu/odo/odocrypt_gpu.cu against a fixed 80-byte input + 32-bit key,
+// printing the resulting 32-byte hash from each. An external odo
+// implementation (e.g. DigiByte Core's) fed the same input + key
+// should produce the identical hash — if it does, our port is correct.
+
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+extern void odo_hash_80_cpu(uint32_t key, const uint32_t data_be[20],
+                            uint32_t out[8]);
+
+#ifdef USE_CUDA
+#include "gpu/odo/odocrypt_gpu.h"
+void dgb_odo_gpu_set_header(const uint32_t header_be[20]);
+void dgb_odo_gpu_hash_one(uint32_t nonce, uint32_t out[8]);
+#endif
+
+static void print_hash(const char *label, const uint32_t h[8])
+{
+    fprintf(stdout, "%s %08x %08x %08x %08x %08x %08x %08x %08x\n",
+            label, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+}
+
+void dgb_odo_run_test_vector(void)
+{
+    // Fixed 80-byte input: bytes 0x01, 0x02, ..., 0x50 as stored in an
+    // LE uint32 array (matching how pdata is laid out on an LE host).
+    // So data_le[0] = 0x04030201, data_le[1] = 0x08070605, etc.
+    uint32_t data_le[20];
+    for (int i = 0; i < 20; i++) {
+        uint32_t b0 = (uint32_t)(4*i + 1);
+        uint32_t b1 = (uint32_t)(4*i + 2);
+        uint32_t b2 = (uint32_t)(4*i + 3);
+        uint32_t b3 = (uint32_t)(4*i + 4);
+        data_le[i] = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+    }
+
+    // Fixed key: Apr 5, 2026 00:00:00 UTC floored to day boundary.
+    uint32_t key = 0x68e17100u;  // 1,759,449,600 seconds since epoch
+
+    fprintf(stdout, "=== dgbminergpu odocrypt test vector ===\n");
+    fprintf(stdout, "key:  0x%08x\n", key);
+    fprintf(stdout, "data: ");
+    for (int i = 0; i < 80; i++)
+        fprintf(stdout, "%02x", (uint8_t)((data_le[i/4] >> ((i%4)*8)) & 0xff));
+    fprintf(stdout, "\n");
+
+    // Both paths take uint32[20] and memcpy / byte-unpack to produce
+    // the same cipher[0..79] byte sequence. Passing data_le to both
+    // gives identical input to both hashes.
+    uint32_t cpu_hash[8];
+    odo_hash_80_cpu(key, data_le, cpu_hash);
+    print_hash("CPU:", cpu_hash);
+
+#ifdef USE_CUDA
+    // GPU path uses the LE-canonical layout, so feed data_le directly.
+    // Requires the OdoCrypt tables for `key` to be on the device first.
+    DgbOdoTables tables;
+    dgb_odo_build_tables(&tables, key);
+    dgb_odo_gpu_set_tables(&tables, sizeof(tables));
+    dgb_odo_gpu_set_header(data_le);
+    uint32_t gpu_hash[8];
+    dgb_odo_gpu_hash_one(0u, gpu_hash);
+    print_hash("GPU:", gpu_hash);
+
+    int match = 1;
+    for (int i = 0; i < 8; i++) if (cpu_hash[i] != gpu_hash[i]) match = 0;
+    fprintf(stdout, "CPU == GPU: %s\n", match ? "YES" : "NO (!!)");
+#else
+    fprintf(stdout, "GPU:  (CUDA not built in)\n");
+#endif
+    fprintf(stdout, "========================================\n");
+}

@@ -3519,6 +3519,15 @@ void parse_arg(int key, char *arg )
 		}
 		break;
 #endif
+	case 1101: { // --odo-test: run a fixed-input test vector and exit
+		extern void dgb_odo_run_test_vector(void);
+#ifdef USE_CUDA
+		int n = 0;
+		gpu_enumerate_devices(&n);
+#endif
+		dgb_odo_run_test_vector();
+		exit(0);
+	}
 	case 1002:  // no-color
 		use_colors = FALSE;
 		break;
