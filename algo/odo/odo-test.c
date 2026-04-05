@@ -129,6 +129,36 @@ void dgb_odo_run_test_vector(void)
     }
 
     dgb_odo_gpu_set_header(data_le);
+
+    // Stage 1 diagnostic: compare OdoCrypt-only outputs (no Keccak).
+    {
+        extern void odo_encrypt_only_cpu(uint32_t key, const unsigned char in80[80],
+                                         unsigned char out80[80]);
+        unsigned char in80[80];
+        for (int i = 0; i < 80; i++)
+            in80[i] = (unsigned char)((data_le[i/4] >> ((i%4)*8)) & 0xff);
+        unsigned char cpu_enc[80], gpu_enc[80];
+        odo_encrypt_only_cpu(key, in80, cpu_enc);
+        dgb_odo_gpu_encrypt_only(in80, gpu_enc);
+        int enc_diff = memcmp(cpu_enc, gpu_enc, 80);
+        fprintf(stdout, "OdoCrypt only (CPU vs GPU): %s\n",
+                (enc_diff == 0) ? "match" : "DIFFER (!!)");
+        if (enc_diff != 0) {
+            for (size_t i = 0; i < 80; i++) {
+                if (cpu_enc[i] != gpu_enc[i]) {
+                    fprintf(stdout, "  first diff at byte %zu: cpu=0x%02x gpu=0x%02x\n",
+                            i, cpu_enc[i], gpu_enc[i]);
+                    break;
+                }
+            }
+            fprintf(stdout, "  cpu_enc: ");
+            for (int i = 0; i < 16; i++) fprintf(stdout, "%02x", cpu_enc[i]);
+            fprintf(stdout, "\n  gpu_enc: ");
+            for (int i = 0; i < 16; i++) fprintf(stdout, "%02x", gpu_enc[i]);
+            fprintf(stdout, "\n");
+        }
+    }
+
     uint32_t gpu_hash[8];
     dgb_odo_gpu_hash_one(0u, gpu_hash);
     print_hash("GPU:", gpu_hash);

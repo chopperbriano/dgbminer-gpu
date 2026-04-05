@@ -57,6 +57,11 @@ void dgb_odo_gpu_hash_one(uint32_t nonce, uint32_t out[8]);
 void   dgb_odo_gpu_readback_tables(void *out, size_t nbytes);
 size_t dgb_odo_gpu_tables_sizeof(void);
 
+// Diagnostic: run only OdoCrypt on the device (no Keccak), returning
+// the 80-byte encrypted output so we can compare against a CPU
+// OdoCrypt.Encrypt call independent of the Keccak permutation.
+void dgb_odo_gpu_encrypt_only(const uint8_t in80[80], uint8_t out80[80]);
+
 #ifdef __cplusplus
 }
 #endif

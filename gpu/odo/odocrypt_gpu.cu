@@ -446,6 +446,35 @@ __global__ static void odo_gpu_hash_single_k(uint32_t nonce, uint32_t *d_out)
     for (int i = 0; i < 8; i++) d_out[i] = A[i];
 }
 
+// Diagnostic: run only OdoCrypt on a supplied 80-byte buffer (no Keccak).
+// Lets us isolate whether the bug is in OdoCrypt or in Keccak-P-800.
+__global__ static void odo_gpu_encrypt_only_k(const uint8_t *d_in, uint8_t *d_out)
+{
+    if (threadIdx.x != 0 || blockIdx.x != 0) return;
+    uint8_t buf[100];
+    #pragma unroll
+    for (int i = 0; i < 80; i++) buf[i] = d_in[i];
+    buf[80] = 0x01;
+    #pragma unroll
+    for (int i = 81; i < 100; i++) buf[i] = 0;
+    odo_encrypt(buf);
+    #pragma unroll
+    for (int i = 0; i < 80; i++) d_out[i] = buf[i];
+}
+
+extern "C" void dgb_odo_gpu_encrypt_only(const uint8_t in80[80], uint8_t out80[80])
+{
+    uint8_t *d_in = NULL, *d_out = NULL;
+    cudaMalloc(&d_in,  80);
+    cudaMalloc(&d_out, 80);
+    cudaMemcpy(d_in, in80, 80, cudaMemcpyHostToDevice);
+    odo_gpu_encrypt_only_k<<<1, 1>>>(d_in, d_out);
+    cudaDeviceSynchronize();
+    cudaMemcpy(out80, d_out, 80, cudaMemcpyDeviceToHost);
+    cudaFree(d_in);
+    cudaFree(d_out);
+}
+
 extern "C" void dgb_odo_gpu_hash_one(uint32_t nonce, uint32_t out[8])
 {
     uint32_t *d_tmp = NULL;
