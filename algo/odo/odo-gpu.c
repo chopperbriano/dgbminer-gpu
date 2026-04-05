@@ -68,6 +68,33 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
     dgb_odo_gpu_set_header(be_header);
     dgb_odo_gpu_set_target(ptarget);
 
+    // One-shot GPU vs CPU hash parity check — uses nonce=0 and prints the
+    // first 8 bytes of each. If they don't match, the kernel has a bug.
+    // Logged via applog once on first call of this thread.
+    {
+        static int g_parity_logged[16] = { 0 };
+        if (!g_parity_logged[thr_id]) {
+            g_parity_logged[thr_id] = 1;
+            // CPU reference for nonce 0
+            uint32_t check_hdr[20];
+            memcpy(check_hdr, be_header, 80);
+            check_hdr[19] = 0;
+            uint32_t cpu_hash[8];
+            odo_hash_80_cpu(key, check_hdr, cpu_hash);
+            uint32_t gpu_hash[8];
+            dgb_odo_gpu_hash_one(0, gpu_hash);
+            applog(LOG_INFO, "[odo-gpu] CPU h(n=0)= %08x %08x %08x %08x %08x %08x %08x %08x",
+                   cpu_hash[0], cpu_hash[1], cpu_hash[2], cpu_hash[3],
+                   cpu_hash[4], cpu_hash[5], cpu_hash[6], cpu_hash[7]);
+            applog(LOG_INFO, "[odo-gpu] GPU h(n=0)= %08x %08x %08x %08x %08x %08x %08x %08x",
+                   gpu_hash[0], gpu_hash[1], gpu_hash[2], gpu_hash[3],
+                   gpu_hash[4], gpu_hash[5], gpu_hash[6], gpu_hash[7]);
+            applog(LOG_INFO, "[odo-gpu] target   = %08x %08x %08x %08x %08x %08x %08x %08x",
+                   ptarget[0], ptarget[1], ptarget[2], ptarget[3],
+                   ptarget[4], ptarget[5], ptarget[6], ptarget[7]);
+        }
+    }
+
     do {
         uint32_t throughput = DGB_ODO_THROUGHPUT;
         if ((uint64_t)n + throughput > max_nonce)

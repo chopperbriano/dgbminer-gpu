@@ -49,6 +49,10 @@ void dgb_odo_gpu_set_target(const uint32_t target[8]);
 void dgb_odo_gpu_scan(int thr_id, uint32_t throughput,
                       uint32_t startNonce, uint32_t resNonces[2]);
 
+// Diagnostic: compute odo hash for a single nonce, return full 32 bytes
+// as 8 uint32 words (native/LE view of Keccak output).
+void dgb_odo_gpu_hash_one(uint32_t nonce, uint32_t out[8]);
+
 #ifdef __cplusplus
 }
 #endif

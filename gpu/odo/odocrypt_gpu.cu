@@ -387,6 +387,55 @@ extern "C" void dgb_odo_gpu_set_target(const uint32_t target[8])
     cudaMemcpyToSymbol(d_target, target, 32, 0, cudaMemcpyHostToDevice);
 }
 
+// ---------------------------------------------------------------------------
+// Diagnostic: hash a single nonce and return the full 32-byte result.
+// Uses the same kernel but with throughput=1 and a separate output buffer.
+// ---------------------------------------------------------------------------
+__global__ static void odo_gpu_hash_single_k(uint32_t nonce, uint32_t *d_out)
+{
+    if (threadIdx.x != 0 || blockIdx.x != 0) return;
+    uint8_t cipher[100];
+    #pragma unroll
+    for (int i = 0; i < 19; i++) {
+        uint32_t w = d_header[i];
+        cipher[4*i + 0] = (uint8_t)((w >> 24) & 0xff);
+        cipher[4*i + 1] = (uint8_t)((w >> 16) & 0xff);
+        cipher[4*i + 2] = (uint8_t)((w >>  8) & 0xff);
+        cipher[4*i + 3] = (uint8_t)( w        & 0xff);
+    }
+    cipher[76] = (uint8_t)((nonce >> 24) & 0xff);
+    cipher[77] = (uint8_t)((nonce >> 16) & 0xff);
+    cipher[78] = (uint8_t)((nonce >>  8) & 0xff);
+    cipher[79] = (uint8_t)( nonce        & 0xff);
+    cipher[80] = 0x01;
+    #pragma unroll
+    for (int i = 81; i < 100; i++) cipher[i] = 0;
+
+    odo_encrypt(cipher);
+
+    uint32_t A[25];
+    #pragma unroll
+    for (int i = 0; i < 25; i++) {
+        A[i] = ((uint32_t)cipher[4*i + 0]      ) |
+               ((uint32_t)cipher[4*i + 1] <<  8) |
+               ((uint32_t)cipher[4*i + 2] << 16) |
+               ((uint32_t)cipher[4*i + 3] << 24);
+    }
+    keccakp800_12(A);
+    #pragma unroll
+    for (int i = 0; i < 8; i++) d_out[i] = A[i];
+}
+
+extern "C" void dgb_odo_gpu_hash_one(uint32_t nonce, uint32_t out[8])
+{
+    uint32_t *d_tmp = NULL;
+    cudaMalloc(&d_tmp, 8 * sizeof(uint32_t));
+    odo_gpu_hash_single_k<<<1, 1>>>(nonce, d_tmp);
+    cudaDeviceSynchronize();
+    cudaMemcpy(out, d_tmp, 8 * sizeof(uint32_t), cudaMemcpyDeviceToHost);
+    cudaFree(d_tmp);
+}
+
 extern "C" void dgb_odo_gpu_scan(int thr_id, uint32_t throughput,
                                  uint32_t startNonce, uint32_t resNonces[2])
 {
