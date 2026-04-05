@@ -47,17 +47,14 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
         g_inited[thr_id] = 1;
     }
 
-    // Build big-endian header words to match the CPU reference's
-    // bswap_32 treatment of pdata.
-    uint32_t be_header[20];
-    for (int i = 0; i < 20; i++) {
-        uint32_t w = pdata[i];
-        be_header[i] = ((w & 0xffu) << 24) | ((w & 0xff00u) << 8) |
-                       ((w & 0xff0000u) >> 8) | ((w & 0xff000000u) >> 24);
-    }
-
-    // If the epoch key changed, rebuild + upload tables.
-    uint32_t key = odo_key_for(be_header[17]);
+    // Upload raw pdata; the GPU kernel treats each word as big-endian
+    // when packing bytes, matching the CPU reference's
+    // (bswap_32 + memcpy) layout exactly. For the key derivation we
+    // still need the bswapped ntime value (same as data[17] on CPU).
+    uint32_t ntime_be = pdata[17];
+    ntime_be = ((ntime_be & 0xffu) << 24) | ((ntime_be & 0xff00u) << 8) |
+               ((ntime_be & 0xff0000u) >> 8) | ((ntime_be & 0xff000000u) >> 24);
+    uint32_t key = odo_key_for(ntime_be);
     if (!g_key_valid[thr_id] || g_cur_key[thr_id] != key) {
         dgb_odo_build_tables(&g_tables, key);
         dgb_odo_gpu_set_tables(&g_tables, sizeof(g_tables));
@@ -65,7 +62,7 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
         g_key_valid[thr_id] = 1;
     }
 
-    dgb_odo_gpu_set_header(be_header);
+    dgb_odo_gpu_set_header(pdata);
     dgb_odo_gpu_set_target(ptarget);
 
     // One-shot GPU vs CPU hash parity check — uses nonce=0 and prints the
@@ -75,10 +72,14 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
         static int g_parity_logged[16] = { 0 };
         if (!g_parity_logged[thr_id]) {
             g_parity_logged[thr_id] = 1;
-            // CPU reference for nonce 0
+            // CPU reference for nonce 0 — construct bswapped data[] as
+            // the CPU scanhash does internally.
             uint32_t check_hdr[20];
-            memcpy(check_hdr, be_header, 80);
-            check_hdr[19] = 0;
+            for (int i = 0; i < 20; i++) {
+                uint32_t w = (i == 19) ? 0u : pdata[i];
+                check_hdr[i] = ((w & 0xffu) << 24) | ((w & 0xff00u) << 8) |
+                               ((w & 0xff0000u) >> 8) | ((w & 0xff000000u) >> 24);
+            }
             uint32_t cpu_hash[8];
             odo_hash_80_cpu(key, check_hdr, cpu_hash);
             uint32_t gpu_hash[8];
@@ -107,13 +108,15 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
 
         for (int k = 0; k < 2; k++) {
             if (resNonces[k] == UINT32_MAX) continue;
-            // CPU verify with the same BE header plus this nonce.
+            // CPU verify: build the bswapped 20-word buffer the CPU
+            // reference expects (data[i] = bswap_32(pdata[i]) with
+            // data[19] = bswap_32(winning_nonce)).
             uint32_t verify_hdr[20];
-            memcpy(verify_hdr, be_header, 80);
-            // Nonce in big-endian form matches the CPU reference's layout.
-            uint32_t nw = resNonces[k];
-            verify_hdr[19] = ((nw & 0xffu) << 24) | ((nw & 0xff00u) << 8) |
-                             ((nw & 0xff0000u) >> 8) | ((nw & 0xff000000u) >> 24);
+            for (int i = 0; i < 20; i++) {
+                uint32_t w = (i == 19) ? resNonces[k] : pdata[i];
+                verify_hdr[i] = ((w & 0xffu) << 24) | ((w & 0xff00u) << 8) |
+                                ((w & 0xff0000u) >> 8) | ((w & 0xff000000u) >> 24);
+            }
             uint32_t vhash[8];
             odo_hash_80_cpu(key, verify_hdr, vhash);
             if (vhash[7] <= ptarget[7] && fulltest(vhash, ptarget)) {
