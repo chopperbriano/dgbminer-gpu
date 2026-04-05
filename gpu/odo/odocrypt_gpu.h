@@ -53,6 +53,10 @@ void dgb_odo_gpu_scan(int thr_id, uint32_t throughput,
 // as 8 uint32 words (native/LE view of Keccak output).
 void dgb_odo_gpu_hash_one(uint32_t nonce, uint32_t out[8]);
 
+// Diagnostic: read __constant__ d_odo back to a host buffer.
+void   dgb_odo_gpu_readback_tables(void *out, size_t nbytes);
+size_t dgb_odo_gpu_tables_sizeof(void);
+
 #ifdef __cplusplus
 }
 #endif

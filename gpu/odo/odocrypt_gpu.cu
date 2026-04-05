@@ -378,6 +378,21 @@ extern "C" void dgb_odo_gpu_set_tables(const void *tables, size_t nbytes)
     cudaMemcpyToSymbol(d_odo, tables, nbytes, 0, cudaMemcpyHostToDevice);
 }
 
+// Diagnostic: copy __constant__ d_odo back to a host buffer so we can
+// byte-compare it to the source tables. If the sizes or alignments
+// differ between host and device, this will show where.
+extern "C" void dgb_odo_gpu_readback_tables(void *out, size_t nbytes)
+{
+    cudaMemcpyFromSymbol(out, d_odo, nbytes, 0, cudaMemcpyDeviceToHost);
+}
+
+// Report sizeof(OdoGpuTables) as the device TU sees it. Host compares
+// this against sizeof(DgbOdoTables) on its side.
+extern "C" size_t dgb_odo_gpu_tables_sizeof(void)
+{
+    return sizeof(OdoGpuTables);
+}
+
 extern "C" void dgb_odo_gpu_set_header(const uint32_t header_be[20])
 {
     cudaMemcpyToSymbol(d_header, header_be, 80, 0, cudaMemcpyHostToDevice);

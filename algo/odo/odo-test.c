@@ -60,7 +60,36 @@ void dgb_odo_run_test_vector(void)
     // Requires the OdoCrypt tables for `key` to be on the device first.
     DgbOdoTables tables;
     dgb_odo_build_tables(&tables, key);
-    dgb_odo_gpu_set_tables(&tables, sizeof(tables));
+
+    // Size sanity check — host and device structs must be byte-identical.
+    size_t host_sz = sizeof(DgbOdoTables);
+    size_t dev_sz  = dgb_odo_gpu_tables_sizeof();
+    fprintf(stdout, "sizeof(tables) host=%zu device=%zu %s\n",
+            host_sz, dev_sz, (host_sz == dev_sz) ? "OK" : "MISMATCH (!!)");
+
+    dgb_odo_gpu_set_tables(&tables, host_sz);
+
+    // Read back to confirm upload is bit-exact.
+    DgbOdoTables readback;
+    memset(&readback, 0xee, sizeof(readback));
+    dgb_odo_gpu_readback_tables(&readback, host_sz);
+    int tdiff = memcmp(&tables, &readback, host_sz);
+    fprintf(stdout, "__constant__ readback: %s\n",
+            (tdiff == 0) ? "identical to host tables"
+                         : "DIFFERENT from host tables (!!)");
+    if (tdiff != 0) {
+        // Find first differing byte.
+        const uint8_t *a = (const uint8_t*)&tables;
+        const uint8_t *b = (const uint8_t*)&readback;
+        for (size_t i = 0; i < host_sz; i++) {
+            if (a[i] != b[i]) {
+                fprintf(stdout, "  first diff at byte %zu: host=0x%02x dev=0x%02x\n",
+                        i, a[i], b[i]);
+                break;
+            }
+        }
+    }
+
     dgb_odo_gpu_set_header(data_le);
     uint32_t gpu_hash[8];
     dgb_odo_gpu_hash_one(0u, gpu_hash);
