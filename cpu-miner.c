@@ -4351,7 +4351,16 @@ static void *keyboard_watcher_thread(void *arg)
 
 // Backwards-compat wrappers so the rest of cpu-miner.c that already
 // calls paint_status_header() / reset_status_region() still works.
-static void paint_status_header(void) { if (g_tui_active) tui_paint_header(); }
+static void paint_status_header(void) {
+    // Must hold the TUI lock — otherwise this races with the 1 Hz
+    // header refresh thread and ANSI escape bytes from both writers
+    // interleave on the console, producing color flicker on the
+    // top/bottom border rows.
+    if (!g_tui_active) return;
+    pthread_mutex_lock(&g_tui_lock);
+    tui_paint_header();
+    pthread_mutex_unlock(&g_tui_lock);
+}
 static void reset_status_region(void) { tui_shutdown(); }
 #define setup_status_region() tui_init()
 
