@@ -12,9 +12,19 @@ extern int gpu_device_for_thread(int thr_id);
 // CPU reference — we reuse the existing CPU qubit_hash for verify.
 extern void qubit_hash(void *state, const void *input);
 
-#define DGB_QUBIT_GPU_THROUGHPUT (1U << 19)  // 512K — slower algo, smaller batch
+// Qubit is ~5x heavier per nonce than skein and needs ~1.2 KB of device
+// memory per nonce, so its batch is half of --gpu-intensity's, further
+// capped by free VRAM (dgb_qubit_gpu_fit).
+static uint32_t qubit_want_batch(void)
+{
+    int n = opt_gpu_intensity - 1;
+    if (n < 8)  n = 8;
+    if (n > 24) n = 24;
+    return 1u << n;
+}
 
-static int g_inited[16] = { 0 };
+static int      g_inited[16] = { 0 };
+static uint32_t g_batch[16];
 
 int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
                        uint64_t *hashes_done, struct thr_info *mythr)
@@ -31,7 +41,8 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
             *hashes_done = 0;
             return 0;
         }
-        if (dgb_qubit_gpu_init(thr_id, device_id, DGB_QUBIT_GPU_THROUGHPUT) != 0) {
+        g_batch[thr_id] = dgb_qubit_gpu_fit(device_id, qubit_want_batch());
+        if (dgb_qubit_gpu_init(thr_id, device_id, g_batch[thr_id]) != 0) {
             *hashes_done = 0;
             return 0;
         }
@@ -45,20 +56,21 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
     dgb_qubit_gpu_set_target(thr_id, ptarget);
 
     do {
-        uint32_t throughput = DGB_QUBIT_GPU_THROUGHPUT;
+        uint32_t throughput = g_batch[thr_id];
         if ((uint64_t)n + throughput > max_nonce)
             throughput = max_nonce - n;
+        if (throughput == 0) break;
 
-        uint32_t found = dgb_qubit_gpu_scan(thr_id, throughput, n);
+        uint32_t found[2];
+        found[0] = dgb_qubit_gpu_scan(thr_id, throughput, n, &found[1]);
 
-        *hashes_done = n - first_nonce + throughput;
-
-        if (found != UINT32_MAX) {
+        for (int k = 0; k < 2; k++) {
+            if (found[k] == UINT32_MAX) continue;
             uint32_t vhash[8];
-            endiandata[19] = swab32(found);
+            endiandata[19] = swab32(found[k]);
             qubit_hash(vhash, endiandata);
-            if (vhash[7] <= ptarget[7] && fulltest(vhash, ptarget)) {
-                pdata[19] = found;
+            if (valid_hash(vhash, ptarget)) {
+                pdata[19] = found[k];
                 submit_solution(work, vhash, mythr);
             }
         }

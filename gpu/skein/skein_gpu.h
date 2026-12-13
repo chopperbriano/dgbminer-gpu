@@ -24,11 +24,13 @@ void dgb_skein_gpu_set_block_80(int thr_id, const void *pdata80);
 // target64 from dgb_skein_gpu_scan() directly.
 void dgb_skein_gpu_set_target(int thr_id, const void *ptarget);
 
-// Scan `throughput` nonces starting at `startNonce`. Returns the winning
-// nonce, or 0xFFFFFFFF if nothing matched. `target64` is the top 8 bytes
-// of the target (little-endian uint64 view), required for SM5+ path.
+// Scan `throughput` nonces starting at `startNonce` (at most the init
+// throughput). Returns the winning nonce, or 0xFFFFFFFF if nothing matched;
+// *secNonce gets a second winner or 0xFFFFFFFF. `target64` is the top 8
+// bytes of the target (little-endian uint64 view), required for SM5+ path.
 uint32_t dgb_skein_gpu_scan(int thr_id, uint32_t throughput,
-                            uint32_t startNonce, uint64_t target64);
+                            uint32_t startNonce, uint64_t target64,
+                            uint32_t *secNonce);
 
 #ifdef __cplusplus
 }

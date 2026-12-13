@@ -1,0 +1,41 @@
+#ifndef DGB_SCRYPT_GPU_H
+#define DGB_SCRYPT_GPU_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Header words below are cpuminer pdata words (= SHA-256 big-endian
+// message words of the serialized header); the nonce is pdata[19].
+
+// Allocates the scratchpad and picks batch size and lookup gap from the
+// device's free memory and occupancy. max_batch (0 = no cap) limits the
+// batch. desc receives a one-line summary. Returns 0 on success.
+int  dgb_scrypt_gpu_init(int thr_id, int device_id, uint32_t N, uint32_t max_batch,
+                         char *desc, int desc_len);
+void dgb_scrypt_gpu_free(int thr_id);
+uint32_t dgb_scrypt_gpu_batch(int thr_id);
+void dgb_scrypt_gpu_set_block_80(int thr_id, const uint32_t pdata[20],
+                                 const uint32_t target[8]);
+// Scan up to the batch size. Writes candidate nonces (hash word 7 <= target
+// word 7) and returns how many, or -1 on a CUDA error.
+int  dgb_scrypt_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
+                         uint32_t *nonces, int max_nonces);
+// The kernel's hashing code run on the host (validation). out = 8 LE words.
+void dgb_scrypt_hash_emul(const uint32_t pdata[20], uint32_t N, uint32_t gap,
+                          uint32_t out[8]);
+
+// Independent scalar CPU reference (algo/scrypt/scrypt-ref.c).
+void dgb_scrypt_ref(const uint8_t *P, size_t plen, const uint8_t *S, size_t slen,
+                    uint32_t N, uint32_t r, uint32_t p, uint8_t *dk, size_t dklen);
+// scrypt(N, 1, 1) of an 80-byte header given as pdata words. out = 8 LE words.
+void dgb_scrypt_ref_header(const uint32_t pdata[20], uint32_t N, uint32_t out[8]);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -1,7 +1,9 @@
-// GPU scanhash for odocrypt. Follows the CPU reference in algo/odo/odo.cpp,
-// porting the per-nonce loop to CUDA. The OdoCrypt key depends on
-// work->data[17] (ntime); when it changes we rebuild the tables and
-// re-upload them to the device.
+// GPU scanhash for odocrypt (DigiByte "odo").
+//
+// Byte order follows every other algo in this miner: pdata words hold the
+// header byte-swapped per word, so the canonical serialized header is
+// swab32() of each word (be32enc), the nonce goes in as swab32(n), and
+// ntime (the OdoCrypt key source) is swab32(pdata[17]).
 
 #include "algo-gate-api.h"
 #include "gpu/odo/odocrypt_gpu.h"
@@ -13,19 +15,20 @@ extern int gpu_device_for_thread(int thr_id);
 extern void odo_hash_80_cpu(uint32_t key, const uint32_t data_be[20],
                             uint32_t out[8]);
 
-// Matches the CPU reference's OdoShapechangeInterval (1 day).
-#define DGB_ODO_INTERVAL (1u * 24u * 60u * 60u)
+#define ODO_MAX_THR 16
 
-#define DGB_ODO_THROUGHPUT (1u << 19)  // 512K nonces/scan — tune later
+static int          g_inited[ODO_MAX_THR];
+static int          g_key_valid[ODO_MAX_THR];
+static uint32_t     g_cur_key[ODO_MAX_THR];
+static int          g_selfcheck_done[ODO_MAX_THR];
+static DgbOdoTables g_tables[ODO_MAX_THR];
 
-static int            g_inited[16] = { 0 };
-static uint32_t       g_cur_key[16] = { 0 };
-static int            g_key_valid[16] = { 0 };
-static DgbOdoTables   g_tables;
-
-static inline uint32_t odo_key_for(uint32_t ntime)
+static uint32_t odo_batch_size(void)
 {
-    return ntime - (ntime % DGB_ODO_INTERVAL);
+    int n = opt_gpu_intensity;
+    if (n < 8)  n = 8;
+    if (n > 26) n = 26;
+    return 1u << n;
 }
 
 int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
@@ -35,95 +38,80 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
     uint32_t *ptarget = work->target;
     const uint32_t first_nonce = pdata[19];
     uint32_t n = first_nonce;
-    int thr_id = mythr->id;
+    const int thr_id = mythr->id;
+
+    *hashes_done = 0;
+    if (thr_id < 0 || thr_id >= ODO_MAX_THR) return 0;
 
     if (!g_inited[thr_id]) {
         int device_id = gpu_device_for_thread(thr_id);
-        if (device_id < 0) { *hashes_done = 0; return 0; }
-        if (dgb_odo_gpu_init(thr_id, device_id) != 0) {
-            *hashes_done = 0;
+        if (device_id < 0 || dgb_odo_gpu_init(thr_id, device_id) != 0) {
+            applog(LOG_ERR, "GPU #%d: odo init failed", thr_id);
             return 0;
         }
         g_inited[thr_id] = 1;
     }
 
-    // pdata[17] already holds the ntime VALUE (le32dec'd from stratum's
-    // LE nTime bytes at build_block_header time), so feed it to OdoKey
-    // directly — no bswap. The inherited CPU reference's `data[17]`
-    // (= bswap(pdata[17])) would compute a completely different key
-    // from what DGB core derives, which likely explains the pool's
-    // share rejections.
-    uint32_t key = odo_key_for(pdata[17]);
+    uint32_t endiandata[20];
+    for (int i = 0; i < 20; i++)
+        be32enc(&endiandata[i], pdata[i]);
+
+    const uint32_t key = dgb_odo_key(endiandata[17]);
     if (!g_key_valid[thr_id] || g_cur_key[thr_id] != key) {
-        dgb_odo_build_tables(&g_tables, key);
-        dgb_odo_gpu_set_tables(&g_tables, sizeof(g_tables));
+        dgb_odo_build_tables(&g_tables[thr_id], key);
+        if (dgb_odo_gpu_set_tables(thr_id, &g_tables[thr_id]) != 0) return 0;
         g_cur_key[thr_id] = key;
         g_key_valid[thr_id] = 1;
+        g_selfcheck_done[thr_id] = 0;
     }
 
-    dgb_odo_gpu_set_header(pdata);
+    dgb_odo_gpu_set_header(endiandata);
     dgb_odo_gpu_set_target(ptarget);
 
-    // One-shot GPU vs CPU hash parity check — uses nonce=0 and prints the
-    // first 8 bytes of each. If they don't match, the kernel has a bug.
-    // Logged via applog once on first call of this thread.
-    {
-        static int g_parity_logged[16] = { 0 };
-        // Only log once real stratum work has arrived (pdata[17] is
-        // the ntime — zero means we're either in benchmark mode or
-        // before the first job).
-        if (!g_parity_logged[thr_id] && pdata[17] != 0) {
-            g_parity_logged[thr_id] = 1;
-            // CPU reference for nonce 0 (no bswap — canonical LE bytes).
-            uint32_t check_hdr[20];
-            memcpy(check_hdr, pdata, 80);
-            check_hdr[19] = 0;
-            uint32_t cpu_hash[8];
-            odo_hash_80_cpu(key, check_hdr, cpu_hash);
-            uint32_t gpu_hash[8];
-            dgb_odo_gpu_hash_one(0, gpu_hash);
-            applog(LOG_INFO, "[odo-gpu] ntime=%08x key=%08x",
-                   pdata[17], key);
-            applog(LOG_INFO, "[odo-gpu] CPU h(n=0)= %08x %08x %08x %08x %08x %08x %08x %08x",
-                   cpu_hash[0], cpu_hash[1], cpu_hash[2], cpu_hash[3],
-                   cpu_hash[4], cpu_hash[5], cpu_hash[6], cpu_hash[7]);
-            applog(LOG_INFO, "[odo-gpu] GPU h(n=0)= %08x %08x %08x %08x %08x %08x %08x %08x",
-                   gpu_hash[0], gpu_hash[1], gpu_hash[2], gpu_hash[3],
-                   gpu_hash[4], gpu_hash[5], gpu_hash[6], gpu_hash[7]);
-            applog(LOG_INFO, "[odo-gpu] target   = %08x %08x %08x %08x %08x %08x %08x %08x",
-                   ptarget[0], ptarget[1], ptarget[2], ptarget[3],
-                   ptarget[4], ptarget[5], ptarget[6], ptarget[7]);
-        }
+    // Once per key: confirm the GPU agrees with the CPU reference.
+    if (!g_selfcheck_done[thr_id]) {
+        g_selfcheck_done[thr_id] = 1;
+        uint32_t chk[20], cpu_h[8], gpu_h[8];
+        memcpy(chk, endiandata, sizeof(chk));
+        chk[19] = swab32(first_nonce);
+        odo_hash_80_cpu(key, chk, cpu_h);
+        if (dgb_odo_gpu_hash_one(thr_id, first_nonce, gpu_h) != 0 ||
+            memcmp(cpu_h, gpu_h, sizeof(cpu_h)) != 0)
+            applog(LOG_WARNING, "GPU #%d: odo GPU/CPU hash MISMATCH (key %08x)",
+                   thr_id, key);
+        else
+            applog(LOG_INFO, "GPU #%d: odo key %08x, GPU matches CPU", thr_id, key);
     }
 
+    const uint32_t batch = odo_batch_size();
     do {
-        uint32_t throughput = DGB_ODO_THROUGHPUT;
+        uint32_t throughput = batch;
         if ((uint64_t)n + throughput > max_nonce)
             throughput = max_nonce - n;
+        if (throughput == 0) break;
 
-        uint32_t resNonces[2] = { UINT32_MAX, UINT32_MAX };
-        dgb_odo_gpu_scan(thr_id, throughput, n, resNonces);
+        uint32_t found[8];
+        int nfound = dgb_odo_gpu_scan(thr_id, throughput, n, found, 8);
+        if (nfound < 0) {
+            applog(LOG_ERR, "GPU #%d: odo kernel failed", thr_id);
+            break;
+        }
 
-        *hashes_done = n - first_nonce + throughput;
-
-        for (int k = 0; k < 2; k++) {
-            if (resNonces[k] == UINT32_MAX) continue;
-            // CPU verify: pass pdata directly (no bswap) so memcpy inside
-            // odo_hash_80_cpu produces canonical LE byte order in cipher,
-            // matching the GPU kernel's input.
-            uint32_t verify_hdr[20];
-            memcpy(verify_hdr, pdata, 80);
-            verify_hdr[19] = resNonces[k];
-            uint32_t vhash[8];
-            odo_hash_80_cpu(key, verify_hdr, vhash);
-            if (vhash[7] <= ptarget[7] && fulltest(vhash, ptarget)) {
-                pdata[19] = resNonces[k];
+        for (int k = 0; k < nfound; k++) {
+            uint32_t vhdr[20], vhash[8];
+            memcpy(vhdr, endiandata, sizeof(vhdr));
+            vhdr[19] = swab32(found[k]);
+            odo_hash_80_cpu(key, vhdr, vhash);
+            if (valid_hash(vhash, ptarget)) {
+                pdata[19] = found[k];
                 submit_solution(work, vhash, mythr);
+            } else if (!opt_benchmark) {
+                applog(LOG_WARNING, "GPU #%d: odo nonce %08x failed CPU check",
+                       thr_id, found[k]);
             }
         }
 
         n += throughput;
-
     } while (n < max_nonce && !work_restart[thr_id].restart);
 
     *hashes_done = n - first_nonce;

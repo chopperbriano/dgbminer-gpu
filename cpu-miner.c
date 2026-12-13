@@ -111,6 +111,14 @@ static int opt_fail_pause = 10;
 static int opt_time_limit = 0;
 static unsigned int time_limit_stop = 0;
 int opt_timeout = 300;
+// GPU batch size = 1 << opt_gpu_intensity nonces per scan. Higher = better GPU
+// saturation up to a per-card knee (~21 on big cards), then it plateaus and
+// starts blocking the desktop compositor if that GPU drives a display.
+int opt_gpu_intensity = 21;
+// Testnet consensus differences (odo key interval 1 day instead of 10).
+int opt_testnet = 0;
+// --dry-run: print the resolved connection settings and exit.
+static int opt_dry_run = 0;
 static int opt_scantime = 0;
 const int min_scantime = 1;
 //static const BOOL  opt_time = TRUE;
@@ -3396,6 +3404,21 @@ void parse_arg(int key, char *arg )
 			show_usage_and_exit(1);
 		opt_timeout = v;
 		break;
+	case 1107:  // --dry-run
+		opt_dry_run = 1;
+		break;
+	case 1106:  // --pool URL (alias of -o)
+		parse_arg( 'o', arg );
+		break;
+	case 1104:  // --testnet
+		opt_testnet = 1;
+		break;
+	case 1103:  // --gpu-intensity: log2 of GPU batch size (nonces/scan)
+		v = atoi(arg);
+		if (v < 8 || v > 26) /* 256 .. 64M nonces/scan */
+			show_usage_and_exit(1);
+		opt_gpu_intensity = v;
+		break;
 	case 't':  // threads
 		v = atoi(arg);
 		if (v < 0 || v > 9999) /* sanity check */
@@ -3519,14 +3542,26 @@ void parse_arg(int key, char *arg )
 		}
 		break;
 #endif
-	case 1101: { // --odo-test: run a fixed-input test vector and exit
-		extern void dgb_odo_run_test_vector(void);
+	case 1101:   // --odo-test (kept as an alias of --selftest)
+	case 1105: { // --selftest: check every algo's GPU code against the CPU, then exit
+		extern int dgb_odo_selftest(void);
+		extern int dgb_sha256d_selftest(void);
+		extern int dgb_ccminer_algos_selftest(void);
+		extern int dgb_scrypt_selftest(void);
+		int failures = 0;
 #ifdef USE_CUDA
 		int n = 0;
 		gpu_enumerate_devices(&n);
 #endif
-		dgb_odo_run_test_vector();
-		exit(0);
+		fprintf(stdout, "=== dgbminergpu self-test ===\n");
+		failures += dgb_odo_selftest();
+#ifdef USE_CUDA
+		failures += dgb_sha256d_selftest();
+		failures += dgb_scrypt_selftest();
+		failures += dgb_ccminer_algos_selftest();
+#endif
+		fprintf(stdout, "=== %s ===\n", failures ? "FAILED" : "ALL PASSED");
+		exit(failures ? 1 : 0);
 	}
 	case 1002:  // no-color
 		use_colors = FALSE;
@@ -3699,9 +3734,16 @@ void parse_config(json_t *config, char *ref)
 	}
 }
 
+// Payout address from the short form "dgbminergpu <algo> <address>".
+static char *opt_payout_addr = NULL;
+
+
+// Accepts options anywhere, plus up to two positional arguments:
+// <algo> and <payout address>. Works whether or not getopt permutes.
 static void parse_cmdline(int argc, char *argv[])
 {
    int key;
+   int npos = 0;
 
    while (1)
    {
@@ -3710,15 +3752,150 @@ static void parse_cmdline(int argc, char *argv[])
 #else
       key = getopt(argc, argv, short_options);
 #endif
-      if ( key < 0 )   break;
-      parse_arg( key, optarg );
+      if ( key >= 0 )
+      {
+         parse_arg( key, optarg );
+         continue;
+      }
+      if ( optind >= argc ) break;
+
+      char *pos = argv[optind++];
+      if ( npos == 0 )
+         parse_arg( 'a', pos );
+      else if ( npos == 1 )
+      {
+         free( opt_payout_addr );
+         opt_payout_addr = strdup( pos );
+      }
+      else
+      {
+         fprintf( stderr, "%s: unexpected argument -- '%s'\n", argv[0], pos );
+         show_usage_and_exit(1);
+      }
+      npos++;
    }
-   if ( optind < argc )
+}
+
+// --- Short-form defaults ---------------------------------------------------
+// Reads rpcuser / rpcpassword / rpcport / datadir from digibyte.conf. Keys at
+// top level apply to both networks; [main] or [test] sections override.
+static void read_node_conf( const char *conf, int testnet, char *user, char *pass,
+                            int *port, char *datadir, size_t len )
+{
+   FILE *f = fopen( conf, "r" );
+   if ( !f ) return;
+   char line[512];
+   int section_ok = 1;   // top level
+   while ( fgets( line, sizeof(line), f ) )
    {
-      fprintf( stderr, "%s: unsupported non-option argument -- '%s'\n",
-		                 argv[0], argv[optind]);
-      show_usage_and_exit(1);
+      char *s = line;
+      while ( *s == ' ' || *s == '\t' ) s++;
+      s[ strcspn( s, "\r\n" ) ] = '\0';
+      if ( *s == '#' || *s == '\0' ) continue;
+      if ( *s == '[' )
+      {
+         section_ok = testnet ? !strncmp( s, "[test]", 6 ) : !strncmp( s, "[main]", 6 );
+         continue;
+      }
+      if ( !section_ok ) continue;
+      char *eq = strchr( s, '=' );
+      if ( !eq ) continue;
+      *eq = '\0';
+      const char *k = s, *v = eq + 1;
+      if      ( !strcmp( k, "rpcuser" ) )     snprintf( user, len, "%s", v );
+      else if ( !strcmp( k, "rpcpassword" ) ) snprintf( pass, len, "%s", v );
+      else if ( !strcmp( k, "rpcport" ) )     *port = atoi( v );
+      else if ( !strcmp( k, "datadir" ) )     snprintf( datadir, len, "%s", v );
    }
+   fclose( f );
+}
+
+// Reads "user:password" from the node's .cookie file. Returns 1 if found.
+static int read_node_cookie( const char *datadir, int testnet, char *userpass, size_t len )
+{
+   const char *sub[] = { "", "testnet4", "testnet3" };
+   for ( int i = testnet ? 1 : 0; i < (testnet ? 3 : 1); i++ )
+   {
+      char path[1024];
+      snprintf( path, sizeof(path), "%s%s%s%s.cookie", datadir,
+                *sub[i] ? "/" : "", sub[i], "/" );
+      FILE *f = fopen( path, "r" );
+      if ( !f ) continue;
+      int ok = fgets( userpass, (int)len, f ) != NULL;
+      fclose( f );
+      if ( ok )
+      {
+         userpass[ strcspn( userpass, "\r\n" ) ] = '\0';
+         if ( strchr( userpass, ':' ) ) return 1;
+      }
+   }
+   return 0;
+}
+
+// "dgbminergpu <algo> <address>": solo mine to <address> through the local
+// node; with --pool/-o stratum URL: pool mine with <address> as the worker.
+static void apply_simple_mode( void )
+{
+   if ( !opt_payout_addr ) return;
+
+   if ( short_url && have_stratum )
+   {
+      if ( !rpc_userpass && !*rpc_user )
+      {
+         free( rpc_user );
+         rpc_user = strdup( opt_payout_addr );
+      }
+      if ( !rpc_userpass && !*rpc_pass )
+      {
+         free( rpc_pass );
+         rpc_pass = strdup( "x" );
+      }
+      return;
+   }
+
+   // Solo: getblocktemplate from a DigiByte node.
+   char datadir[512] = "", user[256] = "", pass[256] = "", conf[600];
+   int port = opt_testnet ? 14023 : 14022;
+#ifdef WIN32
+   const char *appdata = getenv( "APPDATA" );
+   if ( appdata ) snprintf( datadir, sizeof(datadir), "%s/DigiByte", appdata );
+#else
+   const char *home = getenv( "HOME" );
+   if ( home ) snprintf( datadir, sizeof(datadir), "%s/.digibyte", home );
+#endif
+   snprintf( conf, sizeof(conf), "%s/digibyte.conf", datadir );
+   read_node_conf( conf, opt_testnet, user, pass, &port, datadir, sizeof(user) );
+
+   if ( !rpc_userpass && !*rpc_user )
+   {
+      char cookie[512];
+      if ( *user )
+      {
+         free( rpc_user ); rpc_user = strdup( user );
+         free( rpc_pass ); rpc_pass = strdup( pass );
+      }
+      else if ( read_node_cookie( datadir, opt_testnet, cookie, sizeof(cookie) ) )
+      {
+         free( rpc_userpass );
+         rpc_userpass = strdup( cookie );
+      }
+      else
+         applog( LOG_WARNING, "No RPC credentials found in %s or a .cookie file; "
+                 "pass -O user:pass", conf );
+   }
+
+   if ( !short_url )
+   {
+      static char url[64];
+      snprintf( url, sizeof(url), "http://127.0.0.1:%d/", port );
+      parse_arg( 'o', url );
+   }
+   allow_getwork  = FALSE;   // --no-getwork
+   want_stratum   = FALSE;   // --no-stratum
+   opt_extranonce = FALSE;
+   if ( !coinbase_address ) coinbase_address = strdup( opt_payout_addr );
+   applog( LOG_INFO, "Solo mining %s to %s via %s", algo_names[opt_algo],
+           coinbase_address, rpc_url );
 }
 
 #ifndef WIN32
@@ -4473,6 +4650,30 @@ int main(int argc, char *argv[])
    {
       fprintf( stderr, "%s: No algo parameter specified\n", argv[0] );
       show_usage_and_exit(1);
+   }
+   apply_simple_mode();
+   if ( opt_dry_run )
+   {
+      const char *up = rpc_userpass;
+      char userpass[256];
+      if ( !up )
+      {
+         snprintf( userpass, sizeof(userpass), "%s:%s", rpc_user, rpc_pass );
+         up = userpass;
+      }
+      const char *colon = strchr( up, ':' );
+      printf( "algo:      %s\n", algo_names[opt_algo] );
+      printf( "url:       %s\n", rpc_url ? rpc_url : "(none)" );
+      printf( "mode:      %s\n", !rpc_url ? "-" : have_stratum ? "stratum pool"
+                                 : "solo (getblocktemplate)" );
+      printf( "user:      %.*s\n", colon ? (int)(colon - up) : (int)strlen(up), up );
+      printf( "password:  %s\n", colon && colon[1] ? "(set)" : "(empty)" );
+      printf( "coinbase:  %s\n", coinbase_address ? coinbase_address : "(none)" );
+      printf( "getwork:   %s, stratum ext: %s\n", allow_getwork ? "on" : "off",
+              want_stratum ? "on" : "off" );
+      printf( "network:   %s\n", opt_testnet ? "testnet" : "mainnet" );
+      fflush( stdout );
+      exit( 0 );
    }
 
    if ( !opt_scantime )

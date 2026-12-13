@@ -9,10 +9,14 @@ extern "C" {
                    | (((x) >> 8) & 0x0000ff00u) | (((x) >> 24) & 0x000000ffu))
 #endif
 
-static uint32_t OdoKey(uint32_t nOdoShapechangeInterval, uint32_t nTime)
+// nOdoShapechangeInterval from DigiByte Core chainparams: 10 days on
+// mainnet, 1 day on testnet/signet.
+extern "C" int opt_testnet;
+
+extern "C" uint32_t dgb_odo_key(uint32_t nTime)
 {
-  uint32_t nShapechangeInterval = nOdoShapechangeInterval;
-  return nTime - nTime % nShapechangeInterval;
+  const uint32_t interval = opt_testnet ? 1u*24*60*60 : 10u*24*60*60;
+  return nTime - nTime % interval;
 }
 
 extern "C" bool odo_miner_thread_init( int thr_id )
@@ -23,7 +27,6 @@ extern "C" bool odo_miner_thread_init( int thr_id )
 extern "C" int scanhash_odo( struct work *work, uint32_t max_nonce,
                            uint64_t *hashes_done, struct thr_info *mythr )
 {
-  static constexpr uint32_t OdoShapechangeInterval = 1*24*60*60;
 
   uint32_t throughput = 1;
   int thr_id = mythr->id;
@@ -37,7 +40,7 @@ extern "C" int scanhash_odo( struct work *work, uint32_t max_nonce,
     data[i] = bswap_32(pdata[i]);
 
   char cipher[KeccakP800_stateSizeInBytes];
-  uint32_t key = OdoKey(OdoShapechangeInterval, data[17]);
+  uint32_t key = dgb_odo_key(data[17]);
   size_t len = 80;
 
   do {

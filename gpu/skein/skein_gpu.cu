@@ -282,15 +282,17 @@ extern "C" void dgb_skein_gpu_set_target(int thr_id, const void *ptarget)
 }
 
 // Run one scan of `throughput` nonces starting at `startNonce`.
-// Returns the winning nonce, or 0xFFFFFFFF if no match.
-// target64 is only used by the SM5+ fused path.
+// Returns the winning nonce, or 0xFFFFFFFF if no match; *secNonce gets a
+// second winner (0xFFFFFFFF if none). target64 is only used by the SM5+
+// fused path.
 extern "C" uint32_t dgb_skein_gpu_scan(int thr_id, uint32_t throughput,
-                                       uint32_t startNonce, uint64_t target64)
+                                       uint32_t startNonce, uint64_t target64,
+                                       uint32_t *secNonce)
 {
+    *secNonce = UINT32_MAX;
     if (g_sm5[thr_id]) {
-        uint32_t secNonce = 0;
         return skeincoin_hash_sm5(thr_id, throughput, startNonce, 1,
-                                  target64, &secNonce);
+                                  target64, secNonce);
     } else {
         skein512_cpu_hash_80(thr_id, throughput, startNonce,
                              g_d_hash[thr_id], 1);

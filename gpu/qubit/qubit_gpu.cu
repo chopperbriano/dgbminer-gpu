@@ -78,14 +78,37 @@ extern "C" void dgb_qubit_gpu_set_target(int /*thr_id*/, const void *ptarget)
     cuda_check_cpu_setTarget(ptarget);
 }
 
+// Device memory per nonce: 64 B hash + simd's 1024 B temp + 128 B state.
+#define QUBIT_BYTES_PER_NONCE (64u + 1024u + 128u)
+
+extern "C" uint32_t dgb_qubit_gpu_fit(int device_id, uint32_t want)
+{
+    size_t free_b = 0, total_b = 0;
+    if (cudaSetDevice(device_id) != cudaSuccess ||
+        cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) {
+        cudaGetLastError();
+        return want;
+    }
+    const size_t budget = free_b / 10 * 6;
+    while (want > 256 && (size_t)want * QUBIT_BYTES_PER_NONCE > budget)
+        want >>= 1;
+    return want;
+}
+
 extern "C" uint32_t dgb_qubit_gpu_scan(int thr_id, uint32_t throughput,
-                                       uint32_t startNonce)
+                                       uint32_t startNonce, uint32_t *secNonce)
 {
     int order = 0;
+    *secNonce = UINT32_MAX;
     qubit_luffa512_cpu_hash_80(thr_id, throughput, startNonce, g_d_hash[thr_id], order++);
     x11_cubehash512_cpu_hash_64(thr_id, throughput, startNonce, NULL, g_d_hash[thr_id], order++);
     x11_shavite512_cpu_hash_64(thr_id, throughput, startNonce, NULL, g_d_hash[thr_id], order++);
     x11_simd512_cpu_hash_64(thr_id, throughput, startNonce, NULL, g_d_hash[thr_id], order++);
     x11_echo512_cpu_hash_64(thr_id, throughput, startNonce, NULL, g_d_hash[thr_id], order++);
-    return cuda_check_hash(thr_id, throughput, startNonce, g_d_hash[thr_id]);
+    uint32_t found = cuda_check_hash(thr_id, throughput, startNonce, g_d_hash[thr_id]);
+    if (found != UINT32_MAX) {
+        uint32_t sec = cuda_check_hash_suppl(thr_id, throughput, startNonce, g_d_hash[thr_id], 1);
+        if (sec != 0 && sec != found) *secNonce = sec;
+    }
+    return found;
 }

@@ -9,12 +9,18 @@ extern "C" {
 
 int  dgb_sha256d_gpu_init(int thr_id, int device_id);
 void dgb_sha256d_gpu_free(int thr_id);
-void dgb_sha256d_gpu_set_block_80(int thr_id, const void *pdata80,
+// endiandata: the 80-byte header in canonical byte order (be32enc of each
+// pdata word). Precomputes the midstate and uploads it with the target.
+void dgb_sha256d_gpu_set_block_80(int thr_id, const void *endiandata,
                                   const void *ptarget);
-// resNonces must be a uint32_t[2]. Filled with found nonces, or
-// 0xFFFFFFFF if no match in this scan.
-void dgb_sha256d_gpu_scan(int thr_id, uint32_t throughput,
-                          uint32_t startNonce, uint32_t *resNonces);
+// Scan throughput nonces from startNonce. Writes up to max_nonces candidate
+// nonces (hash word 7 <= target word 7) and returns how many, or -1 on a
+// CUDA error. Candidates must be re-checked on the CPU.
+int  dgb_sha256d_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
+                          uint32_t *nonces, int max_nonces);
+// Run the kernel's hash code on the host (validation without a GPU).
+// out = sha256d digest as 8 LE words, like the CPU reference.
+void dgb_sha256d_hash_emul(const void *endiandata, uint32_t nonce, uint32_t out[8]);
 
 #ifdef __cplusplus
 }

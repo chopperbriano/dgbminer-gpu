@@ -1,6 +1,8 @@
 # dgbminergpu for Windows
 
-A DigiByte-optimized CPU miner — **Windows x64 build**. Supports **sha256d**, **scrypt**, **skein**, **qubit**, and **odocrypt**.
+A DigiByte miner for **NVIDIA GPUs** (CUDA), Windows x64. GPU kernels for all five
+DigiByte algorithms: **sha256d**, **scrypt**, **skein**, **qubit**, and **odo** (odocrypt).
+A CPU fallback is built in (`--no-gpu`).
 
 Derived from [Jongjan88/dgbminergpu](https://github.com/Jongjan88/dgbminergpu) (a cpuminer-opt fork).
 This fork has been ported to build with **MSVC on Windows x64** via **CMake + VSCode**.
@@ -40,41 +42,53 @@ The resulting `build/dgbminergpuwindows.exe` is a self-contained ~6 MB executabl
 
 ---
 
-## Solo mining (run node + miner on the same PC)
+## Mining
 
-Run `dgbminergpuwindows.exe` against your local `digibyted` RPC:
-
-### Solo — sha256d
 ```powershell
-.\dgbminergpuwindows.exe -a sha256d -o http://127.0.0.1:14022/ --userpass=user:pass --no-getwork --no-stratum --coinbase-addr=dgb1q66lmtmlkswlphp5j7fgvg4nar4y8uf24hvlu89 -D
+# Solo: mine odo to your address through the DigiByte node on this PC, all GPUs
+.\dgbminergpuwindows.exe odo dgb1qYOURADDRESS
+
+# Pool: your address is the worker name
+.\dgbminergpuwindows.exe odo dgb1qYOURADDRESS --pool stratum+tcp://pool.example:3333
 ```
 
-### Solo — scrypt
+`ALGO` is one of `sha256d`, `scrypt`, `skein`, `qubit`, `odo`.
+
+In solo mode the miner fills in everything else:
+
+- node URL `http://127.0.0.1:14022/` (`14023` with `--testnet`), or `rpcport` from `digibyte.conf`
+- RPC login from `rpcuser` / `rpcpassword` in `%APPDATA%\DigiByte\digibyte.conf`
+  (`[main]` / `[test]` sections are honoured), or the node's `.cookie` file
+- getblocktemplate only (`--no-getwork --no-stratum`), paying to your address
+
+Check what it resolved without mining:
+
 ```powershell
-.\dgbminergpuwindows.exe -a scrypt -o http://127.0.0.1:14022/ --userpass=user:pass --no-getwork --no-stratum --coinbase-addr=dgb1q66lmtmlkswlphp5j7fgvg4nar4y8uf24hvlu89 -D
+.\dgbminergpuwindows.exe odo dgb1qYOURADDRESS --dry-run
 ```
 
-### Solo — skein
+Useful options:
+
+| Option | Meaning |
+|---|---|
+| `--pool URL` | stratum pool URL (same as `-o`) |
+| `-d 0,2` | use only these GPUs (default: all) |
+| `--gpu-intensity N` | batch size, 2^N nonces per launch (default 21). Lower it if the GPU also drives your display and the desktop stutters. sha256d/skein use N+2, qubit N-1 (capped by free VRAM); scrypt sizes itself from VRAM. |
+| `--testnet` | DigiByte testnet (odo key changes daily instead of every 10 days; RPC port 14023) |
+| `--selftest` | check every algorithm's GPU code against the CPU reference, then exit |
+| `--no-gpu` | CPU mining |
+
+All the original cpuminer options (`-a`, `-o`, `-O`, `--coinbase-addr`, ...) still work.
+
+### Verify a new build on your GPU
+
 ```powershell
-.\dgbminergpuwindows.exe -a skein -o http://127.0.0.1:14022/ --userpass=user:pass --no-getwork --no-stratum --coinbase-addr=dgb1q66lmtmlkswlphp5j7fgvg4nar4y8uf24hvlu89 -D
+.\dgbminergpuwindows.exe --selftest
 ```
 
-### Solo — qubit
-```powershell
-.\dgbminergpuwindows.exe -a qubit -o http://127.0.0.1:14022/ --userpass=user:pass --no-getwork --no-stratum --coinbase-addr=dgb1q66lmtmlkswlphp5j7fgvg4nar4y8uf24hvlu89 -D
-```
-
-### Solo — odo (odocrypt)
-```powershell
-.\dgbminergpuwindows.exe -a odo -o http://127.0.0.1:14022/ --userpass=user:pass --no-getwork --no-stratum --coinbase-addr=dgb1q66lmtmlkswlphp5j7fgvg4nar4y8uf24hvlu89 -D
-```
-
-Replace `dgb1q...` with **your own** DigiByte payout address and `user:pass` with the RPC credentials from your `digibyte.conf`.
-
-### Help / all options
-```powershell
-.\dgbminergpuwindows.exe --help
-```
+Every line should end in `OK` and the last line should be `ALL PASSED`. The test
+runs each kernel against an easy target and re-hashes every nonce it returns
+on the CPU.
 
 ---
 
@@ -159,32 +173,25 @@ through the scrolling region — useful if the TUI is misbehaving.
 
 ---
 
-## Algorithm efficiency
+## GPU implementation notes
 
-Under the current **SSE2 baseline** build (the AVX2/AVX-512 upstream paths have
-missing includes and are disabled), each algorithm registers its best available
-SSE2 implementation. What you get:
+| Algo | Kernel | Notes |
+|---|---|---|
+| **odo** | `gpu/odo/odocrypt_gpu.cu` | S-boxes staged in shared memory (constant memory serializes data-dependent lookups); state in registers; funnel-shift rotations. Key interval 10 days on mainnet, 1 day on testnet. |
+| **sha256d** | `gpu/sha256/sha256d_gpu.cu` | Midstate, first 3 rounds of block 2, and W16/W17 precomputed per header; K constants as immediates; second hash stops after round 60. |
+| **scrypt** | `gpu/scrypt/scrypt_gpu.cu` | PBKDF2 and ROMix fully on the GPU; batch from occupancy, lookup gap (1/2/4/8) picked from free VRAM. |
+| **skein** | `gpu/skein/cuda_skeincoin.cu` | Fused Skein-512 + SHA-256 kernel (ccminer). |
+| **qubit** | `gpu/qubit/*.cu` | luffa → cubehash → shavite → simd → echo (ccminer x11 kernels). |
 
-| Algo       | Implementation               | Parallelism | Notes |
-|------------|------------------------------|-------------|-------|
-| **sha256d**| `scanhash_sha256d_4way`      | 4-way SSE2  | Optimal for SSE2. 4 nonces hashed in parallel via 128-bit SSE2 regs. |
-| **scrypt** | `scanhash_scrypt` (THROUGHPUT=4) | 4-way SSE2 | Optimal for SSE2. `scrypt_core_simd128` / `scrypt_core_4way`. |
-| **odo**    | `scanhash_odo`               | 1-way       | Only one implementation exists; odocrypt changes every few weeks. |
-| **skein**  | `scanhash_skein`             | 1-way       | Skein's 4-way path (`skein-hash-4way.c`) requires `__m256i` (AVX2); no SSE2 parallel version exists upstream. |
-| **qubit**  | `scanhash_qubit`             | 1-way       | Qubit's 2-way path requires AVX2 + AES-NI; the SSE2 fallback runs serially. |
+Every candidate nonce from the GPU is re-hashed on the CPU before it is submitted.
 
-**sha256d, scrypt, and odo are already at their best** for a CPU build.
-
-**skein and qubit** run serially without AVX2. Enabling AVX2 (a separate
-refactor to fix the missing include chains in `cubehash_sse2.c`,
-`luffa_for_sse2.c`, `scrypt-core-4way.c`, etc.) would unlock:
-- `scanhash_skein_4way` (4 hashes in parallel via AVX2)
-- `scanhash_qubit_2way` (2 hashes in parallel via AVX2 + AES-NI)
-...which would roughly 2-4× those two algos' hash rates on this CPU.
+GPU mining economics: sha256d and scrypt are dominated by ASICs, so GPUs earn
+little on them. odo is designed to resist ASICs and is the best fit for a GPU,
+followed by skein and qubit.
 
 ## Notes
 
-- Currently built with the **SSE2 baseline** — the AVX2/AVX-512 code paths in the upstream source have missing includes and are disabled. Enabling them is a future improvement (see **Algorithm efficiency** table above).
+- The CPU fallback is built with the **SSE2 baseline**; the upstream AVX2/AVX-512 paths have missing includes and are disabled.
 - Binary is statically linked: no DLLs to distribute.
 - Licensed under **GPL v3** (see LICENSE).
 

@@ -1516,6 +1516,15 @@ bool register_scrypt_algo( algo_gate_t* gate )
 //#endif
    gate->miner_thread_init =(void*)&scrypt_miner_thread_init;
    gate->scanhash         = (void*)&scanhash_scrypt;
+#ifdef USE_CUDA
+   {
+      extern int gpu_is_disabled(void);
+      extern int scanhash_scrypt_gpu( struct work*, uint32_t, uint64_t*,
+                                      struct thr_info* );
+      if ( !gpu_is_disabled() )
+         gate->scanhash = (void*)&scanhash_scrypt_gpu;
+   }
+#endif
    opt_target_factor = 65536.0;
    opt_param_n = opt_param_n ? opt_param_n : 1024;
    applog( LOG_INFO,"Scrypt paramaters: N= %d, R= 1", opt_param_n );

@@ -297,6 +297,8 @@ extern BOOL opt_extranonce;
 extern BOOL opt_quiet;
 extern BOOL opt_redirect;
 extern int opt_timeout;
+extern int opt_gpu_intensity;
+extern int opt_testnet;
 extern BOOL want_longpoll;
 extern BOOL have_longpoll;
 extern BOOL have_gbt;
@@ -641,8 +643,18 @@ const char* algo_name( enum algos a );
 
 
 static char const usage[] = "\
-Usage: dgbminergpuwindows [OPTIONS]\n\
+Usage: dgbminergpuwindows ALGO ADDRESS [--pool URL] [OPTIONS]\n\
+\n\
+  dgbminergpuwindows odo dgb1q...           solo: local node, all GPUs; RPC\n\
+                                            login read from digibyte.conf\n\
+  dgbminergpuwindows odo dgb1q... --pool stratum+tcp://host:port\n\
+                                            pool: ADDRESS is the worker name\n\
+\n\
+  ALGO: sha256d, scrypt, skein, qubit, odo\n\
+\n\
 Options:\n\
+      --pool=URL        stratum pool URL (same as -o)\n\
+      --dry-run         show the resolved connection settings and exit\n\
   -a, --algo=ALGO       specify the Digibyte algorithm to use\n\
                          (1) qubit         Qubit\n\
                          (2) scrypt        scrypt(1024, 1, 1)\n\
@@ -680,6 +692,11 @@ Options:\n\
       --no-color        disable colored output\n\
       --no-gpu          disable GPU mining (use CPU path for all algos)\n\
   -d, --devices=N[,N..] CUDA device ordinals to use (default: all detected)\n\
+      --gpu-intensity=N GPU batch size = 2^N nonces/scan (8-26, default 21).\n\
+                        Higher = more hashrate up to a per-card knee; lower it\n\
+                        if that GPU drives a display and the screen stutters.\n\
+      --testnet         mining DigiByte testnet (odo key changes daily)\n\
+      --selftest        check the GPU code of every algo against the CPU, then exit\n\
   -D, --debug           enable debug output\n\
   -P, --protocol-dump   verbose dump of protocol-level activities\n"
 #ifdef HAVE_SYSLOG_H
@@ -772,6 +789,11 @@ static struct option const options[] = {
         { "no-gpu", 0, NULL, 1100 },
         { "devices", 1, NULL, 'd' },
         { "odo-test", 0, NULL, 1101 },
+        { "gpu-intensity", 1, NULL, 1103 },
+        { "testnet", 0, NULL, 1104 },
+        { "selftest", 0, NULL, 1105 },
+        { "pool", 1, NULL, 1106 },
+        { "dry-run", 0, NULL, 1107 },
         { "version", 0, NULL, 'V' },
         { 0, 0, 0, 0 }
 };

@@ -4,10 +4,14 @@ cmake_minimum_required(VERSION 3.20)
 # CUDA support (optional). Enable with -DWITH_CUDA=ON (default).
 # Requires NVIDIA CUDA Toolkit 11.x or 12.x and a matching MSVC host compiler.
 # Set CUDA_ARCHS to a semicolon-separated list of compute capabilities.
-# Defaults cover Maxwell through Ada Lovelace (GTX 9xx through RTX 40xx).
+# Defaults cover Maxwell (sm_50) through Blackwell GeForce (sm_120), plus a
+# compute_120 PTX layer (120-virtual) so still-newer cards run via driver JIT.
+# sm_120 requires the CUDA 12.8+ toolkit (see _configure.bat, which pins 12.9).
+# Note: CUDA 12.x cannot target Kepler (sm_3x); that needs the 11.x toolkit.
+# Datacenter Blackwell (sm_100) is not included here — add 100 if needed.
 # ---------------------------------------------------------------------------
 option(WITH_CUDA "Build with NVIDIA CUDA GPU support" ON)
-set(CUDA_ARCHS "50;60;61;70;75;80;86;89" CACHE STRING "CUDA compute capabilities to target")
+set(CUDA_ARCHS "50;52;60;61;70;75;80;86;89;90;120;120-virtual" CACHE STRING "CUDA compute capabilities to target")
 
 if(WITH_CUDA)
     project(dgbminergpu_windows LANGUAGES C CXX CUDA)
@@ -75,6 +79,11 @@ set(DGB_SOURCES
     # so the C adapter always links alongside the CPU skein.
     $<$<BOOL:${WITH_CUDA}>:algo/skein/skein-gpu.c>
     $<$<BOOL:${WITH_CUDA}>:algo/sha/sha256d-gpu.c>
+    $<$<BOOL:${WITH_CUDA}>:algo/sha/sha256d-test.c>
+    $<$<BOOL:${WITH_CUDA}>:algo/gpu-selftest.c>
+    $<$<BOOL:${WITH_CUDA}>:algo/scrypt/scrypt-gpu.c>
+    $<$<BOOL:${WITH_CUDA}>:algo/scrypt/scrypt-ref.c>
+    $<$<BOOL:${WITH_CUDA}>:algo/scrypt/scrypt-test.c>
     $<$<BOOL:${WITH_CUDA}>:algo/qubit/qubit-gpu.c>
     $<$<BOOL:${WITH_CUDA}>:algo/odo/odo-gpu.c>
 
@@ -117,8 +126,8 @@ set(DGB_CUDA_SOURCES
     gpu/skein/cuda_skein512.cu
     gpu/skein/cuda_skeincoin.cu
     gpu/skein/skein_gpu.cu
-    gpu/sha256/cuda_sha256d.cu
     gpu/sha256/sha256d_gpu.cu
+    gpu/scrypt/scrypt_gpu.cu
     gpu/qubit/qubit_luffa512.cu
     gpu/qubit/cuda_x11_cubehash512.cu
     gpu/qubit/cuda_x11_shavite512.cu

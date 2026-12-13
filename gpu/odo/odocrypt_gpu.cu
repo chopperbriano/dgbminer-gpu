@@ -1,405 +1,398 @@
-// Odocrypt GPU kernel. Written from scratch against the DigiByte CPU
-// reference in algo/odo/ (MIT). The encryption key mutates every 24 h
-// (OdoShapechangeInterval = 86400 s), derived from the block ntime.
-// When the key changes, host code rebuilds the tables (sboxes, pboxes,
-// rotations, round keys) and uploads them to __constant__ memory.
+// Odocrypt GPU kernel (DigiByte "odo"). Written against the DigiByte CPU
+// reference in algo/odo/ (MIT).
 //
-// Per-nonce work on the GPU:
-//   1. Build 100-byte "cipher" buffer: 80-byte header + 0x01 pad + zeros
-//   2. OdoCrypt.Encrypt() on first 80 bytes (in place)
-//   3. KeccakP800_Permute_12rounds() on the 100-byte cipher
-//   4. Check cipher[28..32] against target; report winning nonces
+// The OdoCrypt key changes every nOdoShapechangeInterval seconds of block
+// ntime (10 days on mainnet, 1 day on testnet). On a key change the host
+// rebuilds the tables and uploads them with dgb_odo_gpu_set_tables().
+//
+// Per nonce:
+//   1. state = 80-byte header (canonical serialization, nonce in bytes 76..79)
+//   2. OdoCrypt.Encrypt(state)  -- 84 rounds of pbox/sbox/pbox/rotate/key
+//   3. Keccak-P-800, 12 rounds, over state || 0x01 || 0^19
+//   4. hash = first 32 bytes; compare with the target as 8 LE words
+//
+// Performance notes:
+//   * The S-boxes are indexed by data, so every thread of a warp reads a
+//     different entry. In __constant__ memory those reads are serialized
+//     (up to 32x). They are staged into __shared__ memory per block instead
+//     (23,040 bytes), copied from a global-memory copy with coalesced
+//     16-byte loads.
+//   * Everything indexed only by round/position (pbox masks and rotations,
+//     word rotations, round keys) stays in __constant__ memory: all threads
+//     read the same address, which the constant cache broadcasts.
+//   * The state lives in registers as 10 x uint64. No byte arrays: byte
+//     arrays with computed indices spill to local memory.
+//   * 64-bit rotations by a runtime amount use two funnel shifts.
+//   * The core functions are __host__ __device__, so dgb_odo_hash_emul()
+//     runs the exact same code on the CPU for validation (--odo-test).
 
 #include <cuda_runtime.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-#include "ccminer_compat.h"
-#include "cuda_helper.h"
+#include "odocrypt_gpu.h"
+
+#ifndef MAX_GPUS
+#define MAX_GPUS 16
+#endif
+
+#define ODO_ROUNDS          DGB_ODO_ROUNDS
+#define ODO_STATE_SIZE      DGB_ODO_STATE_SIZE
+#define ODO_SUBROUNDS       DGB_ODO_PBOX_SUBROUNDS
+#define ODO_ROTATION_COUNT  DGB_ODO_ROTATION_COUNT
+
+// Shared-memory copy of sbox1 (40 x 64 bytes) followed by sbox2
+// (10 x 1024 x uint16). These are the first two members of DgbOdoTables,
+// so the global copy is just the first ODO_SBOX_BYTES of that struct.
+#define ODO_SBOX1_BYTES     (DGB_ODO_SMALL_SBOX_COUNT * 64)
+#define ODO_SBOX_BYTES      (ODO_SBOX1_BYTES + DGB_ODO_LARGE_SBOX_COUNT * 1024 * 2)
+#define ODO_SBOX_UINT4      (ODO_SBOX_BYTES / 16)
+
+static_assert(ODO_SBOX1_BYTES % 16 == 0, "sbox1 must be 16-byte aligned");
+static_assert(ODO_SBOX_BYTES % 16 == 0, "sbox block must be a multiple of 16");
+static_assert(offsetof(DgbOdoTables, sbox2) == ODO_SBOX1_BYTES, "table layout");
+
+#define ODO_TPB 256
+
+#define ODO_HD static __host__ __device__ __forceinline__
+
+// Per-epoch uniform tables (only the pbox/rotation/roundKey parts are read
+// on the device; the sboxes come from shared memory).
+__constant__ static DgbOdoTables d_odo;
+__constant__ static uint32_t     d_header[20];   // canonical header, LE words
+__constant__ static uint32_t     d_target[8];
+
+// Host copy used by dgb_odo_hash_emul(). Not thread-safe; test-only.
+static const DgbOdoTables *g_emul_tables = NULL;
+
+#ifdef __CUDA_ARCH__
+#define ODO_U d_odo
+#else
+#define ODO_U (*g_emul_tables)
+#endif
 
 // ---------------------------------------------------------------------------
-// Odo constants (must match odocrypt.h)
+// Bit helpers
 // ---------------------------------------------------------------------------
-#define ODO_DIGEST_SIZE         80
-#define ODO_ROUNDS              84
-#define ODO_STATE_SIZE          10   // 80 bytes / 8
-#define ODO_SMALL_SBOX_WIDTH    6
-#define ODO_LARGE_SBOX_WIDTH    10
-#define ODO_SMALL_SBOX_COUNT    40   // 640 / 16
-#define ODO_LARGE_SBOX_COUNT    10
-#define ODO_PBOX_SUBROUNDS      6
-#define ODO_PBOX_M              3
-#define ODO_ROTATION_COUNT      6
-
-// Layout for per-epoch tables uploaded from host.
-struct OdoGpuTables {
-    uint8_t  sbox1[ODO_SMALL_SBOX_COUNT][64];
-    uint16_t sbox2[ODO_LARGE_SBOX_COUNT][1024];
-    struct {
-        uint64_t mask[ODO_PBOX_SUBROUNDS][ODO_STATE_SIZE/2];
-        int      rotation[ODO_PBOX_SUBROUNDS-1][ODO_STATE_SIZE/2];
-    } pbox[2];
-    int      rotations[ODO_ROTATION_COUNT];
-    uint16_t roundKey[ODO_ROUNDS];
-};
-
-// Device-side table. sizeof(OdoGpuTables) is ~23.9 KB, fits in the
-// 64 KB __constant__ budget.
-__constant__ static OdoGpuTables d_odo;
-__constant__ static uint32_t     d_header[20];      // 80-byte header in BE words
-__constant__ static uint32_t     d_target[8];       // mining target (LE words)
-
-// ---------------------------------------------------------------------------
-// Keccak-P-800 round constants and rho offsets. Standard values.
-// Round constants are stored for indices 10..21 (the 12 rounds actually
-// used by KeccakP800_Permute_12rounds).
-// ---------------------------------------------------------------------------
-// Round constants are the lower 32 bits of the standard Keccak-f[1600]
-// RCs at indices 10..21 (what KeccakP800_Permute_12rounds runs).
-__constant__ static uint32_t d_keccakRC[12] = {
-    0x80008009u, 0x8000000au, 0x8000808bu, 0x0000008bu,
-    0x00008089u, 0x00008003u, 0x00008002u, 0x00000080u,
-    0x0000800au, 0x8000000au, 0x80008081u, 0x00008080u
-};
-
-// Rho offsets for KeccakP-800, indexed as (x + 5*y).
-__constant__ static uint32_t d_keccakRho[25] = {
-     0,  1, 30, 28, 27,  4, 12,  6, 23, 20,
-     3, 10, 11, 25,  7,  9, 13, 15, 21,  8,
-    18,  2, 29, 24, 14
-};
-
-// ---------------------------------------------------------------------------
-// Device helpers
-// ---------------------------------------------------------------------------
-__device__ __forceinline__ uint64_t rotl64(uint64_t x, int r)
+ODO_HD uint32_t odo_fsl(uint32_t lo, uint32_t hi, uint32_t s)
 {
-    return r == 0 ? x : ((x << r) | (x >> (64 - r)));
+#ifdef __CUDA_ARCH__
+    return __funnelshift_l(lo, hi, s);
+#else
+    s &= 31;
+    return s ? (hi << s) | (lo >> (32 - s)) : hi;
+#endif
 }
 
-__device__ __forceinline__ uint32_t rotl32(uint32_t x, int r)
+// 64-bit rotate left by r in [0, 63] (r may be a runtime value).
+ODO_HD uint64_t odo_rotl64(uint64_t x, uint32_t r)
 {
-    return r == 0 ? x : ((x << r) | (x >> (32 - r)));
+    const uint32_t lo = (uint32_t)x, hi = (uint32_t)(x >> 32);
+    const uint32_t a = (r & 32) ? lo : hi;
+    const uint32_t b = (r & 32) ? hi : lo;
+    const uint32_t nhi = odo_fsl(b, a, r);
+    const uint32_t nlo = odo_fsl(a, b, r);
+    return ((uint64_t)nhi << 32) | nlo;
+}
+
+ODO_HD uint32_t odo_rotl32(uint32_t x, uint32_t r)
+{
+    return odo_fsl(x, x, r);
+}
+
+ODO_HD uint32_t odo_swab32(uint32_t x)
+{
+#ifdef __CUDA_ARCH__
+    return __byte_perm(x, 0, 0x0123);
+#else
+    return (x << 24) | ((x << 8) & 0x00ff0000u) | ((x >> 8) & 0x0000ff00u) | (x >> 24);
+#endif
 }
 
 // ---------------------------------------------------------------------------
-// OdoCrypt device functions
+// OdoCrypt
 // ---------------------------------------------------------------------------
-__device__ static void odo_unpack(uint64_t state[ODO_STATE_SIZE], const uint8_t *bytes)
+ODO_HD void odo_apply_pbox(uint64_t s[ODO_STATE_SIZE], const int p)
 {
     #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE; i++) {
-        uint64_t v = 0;
+    for (int sub = 0; sub < ODO_SUBROUNDS; sub++) {
+        // Masked swaps between word pairs (2i, 2i+1): a bitwise select.
         #pragma unroll
-        for (int j = 0; j < 8; j++)
-            v |= (uint64_t)bytes[8*i + j] << (8*j);
-        state[i] = v;
+        for (int i = 0; i < ODO_STATE_SIZE / 2; i++) {
+            const uint64_t m = ODO_U.pbox[p].mask[sub][i];
+            const uint64_t a = s[2*i], b = s[2*i+1];
+            s[2*i]   = (a & ~m) | (b & m);
+            s[2*i+1] = (b & ~m) | (a & m);
+        }
+        if (sub == ODO_SUBROUNDS - 1) break;
+
+        // Word shuffle new[3i mod 10] = old[i]: pure register renaming.
+        uint64_t t[ODO_STATE_SIZE];
+        #pragma unroll
+        for (int i = 0; i < ODO_STATE_SIZE; i++) t[(3*i) % ODO_STATE_SIZE] = s[i];
+
+        // Rotate the even words.
+        #pragma unroll
+        for (int i = 0; i < ODO_STATE_SIZE; i++) {
+            s[i] = (i & 1) ? t[i]
+                           : odo_rotl64(t[i], (uint32_t)ODO_U.pbox[p].rotation[sub][i/2]);
+        }
     }
 }
 
-__device__ static void odo_pack(const uint64_t state[ODO_STATE_SIZE], uint8_t *bytes)
+// 40 small (6-bit) and 10 large (10-bit) sboxes. Word i uses small sboxes
+// 4i..4i+3 at bit offsets 0,16,32,48 and large sbox i at 6,22,38,54.
+ODO_HD void odo_apply_sboxes(uint64_t s[ODO_STATE_SIZE],
+                             const uint8_t *__restrict__ sb1,
+                             const uint16_t *__restrict__ sb2)
 {
     #pragma unroll
     for (int i = 0; i < ODO_STATE_SIZE; i++) {
-        #pragma unroll
-        for (int j = 0; j < 8; j++)
-            bytes[8*i + j] = (uint8_t)((state[i] >> (8*j)) & 0xff);
+        const uint32_t lo = (uint32_t)s[i];
+        const uint32_t hi = (uint32_t)(s[i] >> 32);
+        const uint8_t  *b1 = sb1 + (4*i) * 64;
+        const uint16_t *b2 = sb2 + i * 1024;
+
+        uint32_t nlo = (uint32_t)b1[      lo        & 63]
+                     | (uint32_t)b2[(lo >>  6) & 1023] <<  6
+                     | (uint32_t)b1[64 + ((lo >> 16) & 63)] << 16
+                     | (uint32_t)b2[(lo >> 22)       ] << 22;
+        uint32_t nhi = (uint32_t)b1[128 + ( hi        & 63)]
+                     | (uint32_t)b2[(hi >>  6) & 1023] <<  6
+                     | (uint32_t)b1[192 + ((hi >> 16) & 63)] << 16
+                     | (uint32_t)b2[(hi >> 22)       ] << 22;
+        s[i] = ((uint64_t)nhi << 32) | nlo;
     }
 }
 
-__device__ static void odo_premix(uint64_t state[ODO_STATE_SIZE])
+// next[i] = s[i+1] ^ XOR_j rotl(s[i], R[j])
+ODO_HD void odo_apply_rotations(uint64_t s[ODO_STATE_SIZE])
 {
+    uint32_t r[ODO_ROTATION_COUNT];
+    #pragma unroll
+    for (int j = 0; j < ODO_ROTATION_COUNT; j++) r[j] = (uint32_t)ODO_U.rotations[j];
+
+    uint64_t n[ODO_STATE_SIZE];
+    #pragma unroll
+    for (int i = 0; i < ODO_STATE_SIZE; i++) {
+        uint64_t v = s[(i + 1) % ODO_STATE_SIZE];
+        #pragma unroll
+        for (int j = 0; j < ODO_ROTATION_COUNT; j++) v ^= odo_rotl64(s[i], r[j]);
+        n[i] = v;
+    }
+    #pragma unroll
+    for (int i = 0; i < ODO_STATE_SIZE; i++) s[i] = n[i];
+}
+
+ODO_HD void odo_encrypt(uint64_t s[ODO_STATE_SIZE],
+                        const uint8_t *__restrict__ sb1,
+                        const uint16_t *__restrict__ sb2)
+{
+    // Premix
     uint64_t total = 0;
     #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE; i++) total ^= state[i];
+    for (int i = 0; i < ODO_STATE_SIZE; i++) total ^= s[i];
     total ^= total >> 32;
     #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE; i++) state[i] ^= total;
-}
+    for (int i = 0; i < ODO_STATE_SIZE; i++) s[i] ^= total;
 
-__device__ static void odo_apply_sboxes(uint64_t state[ODO_STATE_SIZE])
-{
-    const uint64_t MASK1 = (1u << ODO_SMALL_SBOX_WIDTH) - 1;
-    const uint64_t MASK2 = (1u << ODO_LARGE_SBOX_WIDTH) - 1;
-    int smallIdx = 0;
-    #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE; i++) {
-        uint64_t next = 0;
-        int pos = 0;
-        // STATE_SIZE iterations of (small + large) -> 4 pairs per word.
-        #pragma unroll
-        for (int j = 0; j < ODO_SMALL_SBOX_COUNT / ODO_STATE_SIZE; j++) {
-            next |= (uint64_t)d_odo.sbox1[smallIdx][(state[i] >> pos) & MASK1] << pos;
-            pos += ODO_SMALL_SBOX_WIDTH;
-            next |= (uint64_t)d_odo.sbox2[i][(state[i] >> pos) & MASK2] << pos;
-            pos += ODO_LARGE_SBOX_WIDTH;
-            smallIdx++;
-        }
-        state[i] = next;
-    }
-}
-
-__device__ static void odo_masked_swaps(uint64_t state[ODO_STATE_SIZE], int pboxIdx, int sub)
-{
-    #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE/2; i++) {
-        uint64_t a = state[2*i];
-        uint64_t b = state[2*i+1];
-        uint64_t m = pboxIdx == 0 ? d_odo.pbox[0].mask[sub][i] : d_odo.pbox[1].mask[sub][i];
-        uint64_t swp = m & (a ^ b);
-        state[2*i]   = a ^ swp;
-        state[2*i+1] = b ^ swp;
-    }
-}
-
-__device__ static void odo_word_shuffle(uint64_t state[ODO_STATE_SIZE])
-{
-    // m = ODO_PBOX_M = 3, so new[3*i % 10] = state[i]
-    uint64_t next[ODO_STATE_SIZE];
-    #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE; i++)
-        next[(3*i) % ODO_STATE_SIZE] = state[i];
-    #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE; i++) state[i] = next[i];
-}
-
-__device__ static void odo_pbox_rotations(uint64_t state[ODO_STATE_SIZE], int pboxIdx, int sub)
-{
-    #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE/2; i++) {
-        int r = pboxIdx == 0 ? d_odo.pbox[0].rotation[sub][i]
-                             : d_odo.pbox[1].rotation[sub][i];
-        state[2*i] = rotl64(state[2*i], r);
-    }
-}
-
-__device__ static void odo_apply_pbox(uint64_t state[ODO_STATE_SIZE], int pboxIdx)
-{
-    #pragma unroll
-    for (int i = 0; i < ODO_PBOX_SUBROUNDS-1; i++) {
-        odo_masked_swaps(state, pboxIdx, i);
-        odo_word_shuffle(state);
-        odo_pbox_rotations(state, pboxIdx, i);
-    }
-    odo_masked_swaps(state, pboxIdx, ODO_PBOX_SUBROUNDS-1);
-}
-
-__device__ static void odo_apply_rotations(uint64_t state[ODO_STATE_SIZE])
-{
-    uint64_t next[ODO_STATE_SIZE];
-    // rotate_copy: next = state[1..STATE_SIZE] + state[0]
-    #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE; i++)
-        next[i] = state[(i+1) % ODO_STATE_SIZE];
-    #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE; i++) {
-        uint64_t s = state[i];
-        #pragma unroll
-        for (int j = 0; j < ODO_ROTATION_COUNT; j++) {
-            next[i] ^= rotl64(s, d_odo.rotations[j]);
-        }
-    }
-    #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE; i++) state[i] = next[i];
-}
-
-__device__ static void odo_apply_round_key(uint64_t state[ODO_STATE_SIZE], uint16_t rk)
-{
-    #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE; i++)
-        state[i] ^= (uint64_t)((rk >> i) & 1);
-}
-
-__device__ static void odo_encrypt(uint8_t buf[ODO_DIGEST_SIZE])
-{
-    uint64_t state[ODO_STATE_SIZE];
-    odo_unpack(state, buf);
-    odo_premix(state);
+    #pragma unroll 1
     for (int round = 0; round < ODO_ROUNDS; round++) {
-        odo_apply_pbox(state, 0);
-        odo_apply_sboxes(state);
-        odo_apply_pbox(state, 1);
-        odo_apply_rotations(state);
-        odo_apply_round_key(state, d_odo.roundKey[round]);
+        odo_apply_pbox(s, 0);
+        odo_apply_sboxes(s, sb1, sb2);
+        odo_apply_pbox(s, 1);
+        odo_apply_rotations(s);
+        const uint32_t rk = ODO_U.roundKey[round];
+        #pragma unroll
+        for (int i = 0; i < ODO_STATE_SIZE; i++) s[i] ^= (uint64_t)((rk >> i) & 1u);
     }
-    odo_pack(state, buf);
 }
 
 // ---------------------------------------------------------------------------
-// Keccak-P-800 (12 rounds, little-endian state as 25x uint32)
+// Keccak-P-800, 12 rounds (Keccak-f[800] rounds 10..21)
 // ---------------------------------------------------------------------------
-__device__ static void keccakp800_12(uint32_t A[25])
+ODO_HD void keccakp800_12(uint32_t A[25])
 {
+    const uint32_t RC[12] = {
+        0x80008009u, 0x8000000au, 0x8000808bu, 0x0000008bu,
+        0x00008089u, 0x00008003u, 0x00008002u, 0x00000080u,
+        0x0000800au, 0x8000000au, 0x80008081u, 0x00008080u
+    };
+    const uint32_t RHO[25] = {
+         0,  1, 30, 28, 27,  4, 12,  6, 23, 20,
+         3, 10, 11, 25,  7,  9, 13, 15, 21,  8,
+        18,  2, 29, 24, 14
+    };
+
     #pragma unroll
     for (int r = 0; r < 12; r++) {
-        // theta
-        uint32_t C[5], D[5];
+        uint32_t C[5], B[25];
         #pragma unroll
-        for (int x = 0; x < 5; x++) {
+        for (int x = 0; x < 5; x++)
             C[x] = A[x] ^ A[x+5] ^ A[x+10] ^ A[x+15] ^ A[x+20];
-        }
         #pragma unroll
         for (int x = 0; x < 5; x++) {
-            D[x] = C[(x+4)%5] ^ rotl32(C[(x+1)%5], 1);
+            const uint32_t D = C[(x+4)%5] ^ odo_rotl32(C[(x+1)%5], 1);
+            #pragma unroll
+            for (int y = 0; y < 25; y += 5) A[x+y] ^= D;
         }
-        #pragma unroll
-        for (int i = 0; i < 25; i++) A[i] ^= D[i % 5];
-
-        // rho
-        #pragma unroll
-        for (int i = 0; i < 25; i++) A[i] = rotl32(A[i], d_keccakRho[i]);
-
-        // pi: B[y][2x+3y] = A[x][y], i.e. B[index(y, 2x+3y)] = A[index(x,y)]
-        uint32_t B[25];
+        // rho + pi
         #pragma unroll
         for (int x = 0; x < 5; x++) {
             #pragma unroll
-            for (int y = 0; y < 5; y++) {
-                B[y + 5*((2*x + 3*y) % 5)] = A[x + 5*y];
-            }
+            for (int y = 0; y < 5; y++)
+                B[y + 5*((2*x + 3*y) % 5)] = odo_rotl32(A[x + 5*y], RHO[x + 5*y]);
         }
-
         // chi
         #pragma unroll
-        for (int y = 0; y < 5; y++) {
+        for (int y = 0; y < 25; y += 5) {
             #pragma unroll
-            for (int x = 0; x < 5; x++) {
-                A[x + 5*y] = B[x + 5*y] ^ ((~B[((x+1)%5) + 5*y]) & B[((x+2)%5) + 5*y]);
-            }
+            for (int x = 0; x < 5; x++)
+                A[x+y] = B[x+y] ^ (~B[(x+1)%5 + y] & B[(x+2)%5 + y]);
         }
-
-        // iota
-        A[0] ^= d_keccakRC[r];
+        A[0] ^= RC[r];
     }
 }
 
-// ---------------------------------------------------------------------------
-// Top-level kernel: test one nonce per thread.
-// ---------------------------------------------------------------------------
-__global__ static void odo_gpu_hash_80(uint32_t threads, uint32_t startNonce,
-                                       uint32_t *d_resNonces)
+// Full odo hash of a header given as 20 canonical LE words (word 19 = nonce
+// bytes). Writes the 8 LE hash words.
+ODO_HD void odo_hash_words(const uint32_t hdr[20], uint32_t out[8],
+                           const uint8_t *__restrict__ sb1,
+                           const uint16_t *__restrict__ sb2)
 {
-    uint32_t tid = blockDim.x * blockIdx.x + threadIdx.x;
-    if (tid >= threads) return;
-
-    uint32_t nonce = startNonce + tid;
-
-    // Load pdata directly into the 100-byte cipher buffer as LE bytes
-    // per word. pdata is stored on the LE host as canonical block-header
-    // bytes in stratum order, so a direct memcpy-equivalent gives the
-    // canonical input DGB odo expects to hash.
-    uint8_t cipher[100];
+    uint64_t s[ODO_STATE_SIZE];
     #pragma unroll
-    for (int i = 0; i < 19; i++) {
-        uint32_t w = d_header[i];
-        cipher[4*i + 0] = (uint8_t)( w        & 0xff);
-        cipher[4*i + 1] = (uint8_t)((w >>  8) & 0xff);
-        cipher[4*i + 2] = (uint8_t)((w >> 16) & 0xff);
-        cipher[4*i + 3] = (uint8_t)((w >> 24) & 0xff);
-    }
-    // Nonce placed as LE bytes (canonical Bitcoin block header layout).
-    cipher[76] = (uint8_t)( nonce        & 0xff);
-    cipher[77] = (uint8_t)((nonce >>  8) & 0xff);
-    cipher[78] = (uint8_t)((nonce >> 16) & 0xff);
-    cipher[79] = (uint8_t)((nonce >> 24) & 0xff);
-    cipher[80] = 0x01;
-    #pragma unroll
-    for (int i = 81; i < 100; i++) cipher[i] = 0;
+    for (int i = 0; i < ODO_STATE_SIZE; i++)
+        s[i] = ((uint64_t)hdr[2*i+1] << 32) | hdr[2*i];
 
-    // OdoCrypt on the first 80 bytes.
-    odo_encrypt(cipher);
+    odo_encrypt(s, sb1, sb2);
 
-    // Keccak-P-800 12 rounds on the full 100-byte cipher (as 25 lanes LE).
     uint32_t A[25];
     #pragma unroll
-    for (int i = 0; i < 25; i++) {
-        A[i] = ((uint32_t)cipher[4*i + 0]      ) |
-               ((uint32_t)cipher[4*i + 1] <<  8) |
-               ((uint32_t)cipher[4*i + 2] << 16) |
-               ((uint32_t)cipher[4*i + 3] << 24);
+    for (int i = 0; i < ODO_STATE_SIZE; i++) {
+        A[2*i]   = (uint32_t)s[i];
+        A[2*i+1] = (uint32_t)(s[i] >> 32);
     }
+    A[20] = 1;
+    A[21] = A[22] = A[23] = A[24] = 0;
     keccakp800_12(A);
-    // Write back for target comparison.
+
     #pragma unroll
-    for (int i = 0; i < 25; i++) {
-        cipher[4*i + 0] = (uint8_t)( A[i]        & 0xff);
-        cipher[4*i + 1] = (uint8_t)((A[i] >>  8) & 0xff);
-        cipher[4*i + 2] = (uint8_t)((A[i] >> 16) & 0xff);
-        cipher[4*i + 3] = (uint8_t)((A[i] >> 24) & 0xff);
-    }
+    for (int i = 0; i < 8; i++) out[i] = A[i];
+}
 
-    // Target compare: valid_hash() tests hash as uint32_t[8] vs target[8],
-    // big-endian integer comparison. hash[7] (bytes 28..31) must be <= target[7].
-    const uint32_t *h32 = (const uint32_t *)cipher;
-    // Big-endian uint32_t comparison from word 7 down.
-    for (int i = 7; i >= 0; i--) {
-        uint32_t hv = h32[i];
-        uint32_t tv = d_target[i];
-        if (hv > tv) return;
-        if (hv < tv) break;
-    }
+// ---------------------------------------------------------------------------
+// Kernels
+// ---------------------------------------------------------------------------
+__device__ __forceinline__ void odo_load_sboxes(uint4 *s_tab, const uint4 *__restrict__ g_sbox)
+{
+    for (int i = threadIdx.x; i < ODO_SBOX_UINT4; i += blockDim.x)
+        s_tab[i] = __ldg(&g_sbox[i]);
+    __syncthreads();
+}
 
-    // Hit — record nonce (up to 2 slots; CAS on the first empty one).
-    uint32_t old = atomicCAS(&d_resNonces[0], UINT32_MAX, nonce);
-    if (old != UINT32_MAX) {
-        atomicCAS(&d_resNonces[1], UINT32_MAX, nonce);
+#define ODO_MAX_RESULTS 8   // d_res[0] = count, d_res[1..8] = nonces
+
+__global__ __launch_bounds__(ODO_TPB, 2)
+void odo_gpu_hash_80(uint32_t threads, uint32_t startNonce,
+                     const uint4 *__restrict__ g_sbox, uint32_t *__restrict__ d_res)
+{
+    __shared__ uint4 s_tab[ODO_SBOX_UINT4];
+    odo_load_sboxes(s_tab, g_sbox);
+
+    const uint32_t tid = blockDim.x * blockIdx.x + threadIdx.x;
+    if (tid >= threads) return;
+    const uint32_t nonce = startNonce + tid;
+
+    uint32_t hdr[20];
+    #pragma unroll
+    for (int i = 0; i < 19; i++) hdr[i] = d_header[i];
+    hdr[19] = odo_swab32(nonce);
+
+    uint32_t h[8];
+    odo_hash_words(hdr, h, (const uint8_t *)s_tab,
+                   (const uint16_t *)(s_tab + ODO_SBOX1_BYTES / 16));
+
+    if (h[7] > d_target[7]) return;
+    #pragma unroll
+    for (int i = 6; i >= 0; i--) {
+        if (h[i] > d_target[i]) return;
+        if (h[i] < d_target[i]) break;
     }
+    const uint32_t slot = atomicAdd(&d_res[0], 1u);
+    if (slot < ODO_MAX_RESULTS) d_res[1 + slot] = nonce;
+}
+
+__global__ void odo_gpu_hash_one_k(uint32_t nonce, const uint4 *__restrict__ g_sbox,
+                                   uint32_t *__restrict__ d_out)
+{
+    __shared__ uint4 s_tab[ODO_SBOX_UINT4];
+    odo_load_sboxes(s_tab, g_sbox);
+    if (threadIdx.x != 0) return;
+
+    uint32_t hdr[20];
+    for (int i = 0; i < 19; i++) hdr[i] = d_header[i];
+    hdr[19] = odo_swab32(nonce);
+    uint32_t h[8];
+    odo_hash_words(hdr, h, (const uint8_t *)s_tab,
+                   (const uint16_t *)(s_tab + ODO_SBOX1_BYTES / 16));
+    for (int i = 0; i < 8; i++) d_out[i] = h[i];
 }
 
 // ---------------------------------------------------------------------------
 // Host API
 // ---------------------------------------------------------------------------
-static uint32_t* g_d_resNonces[MAX_GPUS] = { NULL };
-static uint32_t  g_h_resNonces[MAX_GPUS][2] = {{ 0 }};
-static int       g_init[MAX_GPUS] = { 0 };
+static uint32_t *g_d_res[MAX_GPUS]   = { NULL };
+static uint4    *g_d_sbox[MAX_GPUS]  = { NULL };
+static uint32_t *g_h_res[MAX_GPUS]   = { NULL };   // pinned
+static int       g_init[MAX_GPUS]    = { 0 };
+
+static int odo_check(const char *what)
+{
+    cudaError_t e = cudaGetLastError();
+    if (e == cudaSuccess) return 0;
+    fprintf(stderr, "[odo-gpu] %s: %s\n", what, cudaGetErrorString(e));
+    return -1;
+}
 
 extern "C" int dgb_odo_gpu_init(int thr_id, int device_id)
 {
+    if (thr_id < 0 || thr_id >= MAX_GPUS) return -1;
     if (g_init[thr_id]) return 0;
-    if (cudaSetDevice(device_id) != cudaSuccess) return -1;
-    if (cudaMalloc(&g_d_resNonces[thr_id], 2 * sizeof(uint32_t)) != cudaSuccess) return -1;
+    if (cudaSetDevice(device_id) != cudaSuccess) return odo_check("cudaSetDevice");
+    // Prefer shared memory over L1: each block needs ~23 KB of sbox.
+    cudaFuncSetAttribute(odo_gpu_hash_80, cudaFuncAttributePreferredSharedMemoryCarveout,
+                         cudaSharedmemCarveoutMaxShared);
+    cudaGetLastError();  // carveout is a hint; ignore failure on old arches
+    if (cudaMalloc(&g_d_res[thr_id], (1 + ODO_MAX_RESULTS) * sizeof(uint32_t)) != cudaSuccess ||
+        cudaMalloc(&g_d_sbox[thr_id], ODO_SBOX_BYTES) != cudaSuccess ||
+        cudaMallocHost(&g_h_res[thr_id], (1 + ODO_MAX_RESULTS) * sizeof(uint32_t)) != cudaSuccess)
+        return odo_check("alloc");
     g_init[thr_id] = 1;
     return 0;
 }
 
 extern "C" void dgb_odo_gpu_free(int thr_id)
 {
-    if (!g_init[thr_id]) return;
+    if (thr_id < 0 || thr_id >= MAX_GPUS || !g_init[thr_id]) return;
     cudaDeviceSynchronize();
-    if (g_d_resNonces[thr_id]) { cudaFree(g_d_resNonces[thr_id]); g_d_resNonces[thr_id] = NULL; }
+    cudaFree(g_d_res[thr_id]);      g_d_res[thr_id] = NULL;
+    cudaFree(g_d_sbox[thr_id]);     g_d_sbox[thr_id] = NULL;
+    cudaFreeHost(g_h_res[thr_id]);  g_h_res[thr_id] = NULL;
     g_init[thr_id] = 0;
 }
 
-// Upload freshly-built epoch tables to the device. Called from host any
-// time the 24 h ntime-derived key changes.
-extern "C" void dgb_odo_gpu_set_tables(const void *tables, size_t nbytes)
+extern "C" int dgb_odo_gpu_set_tables(int thr_id, const DgbOdoTables *t)
 {
-    cudaError_t e = cudaMemcpyToSymbol(d_odo, tables, nbytes, 0, cudaMemcpyHostToDevice);
-    if (e != cudaSuccess)
-        fprintf(stderr, "[odo] cudaMemcpyToSymbol(d_odo) failed: %s\n", cudaGetErrorString(e));
+    cudaMemcpyToSymbol(d_odo, t, sizeof(*t), 0, cudaMemcpyHostToDevice);
+    cudaMemcpy(g_d_sbox[thr_id], t, ODO_SBOX_BYTES, cudaMemcpyHostToDevice);
+    return odo_check("set_tables");
 }
 
-// Diagnostic: copy __constant__ d_odo back to a host buffer so we can
-// byte-compare it to the source tables. If the sizes or alignments
-// differ between host and device, this will show where.
-extern "C" void dgb_odo_gpu_readback_tables(void *out, size_t nbytes)
+extern "C" void dgb_odo_gpu_set_header(const uint32_t header[20])
 {
-    cudaError_t e = cudaMemcpyFromSymbol(out, d_odo, nbytes, 0, cudaMemcpyDeviceToHost);
-    if (e != cudaSuccess)
-        fprintf(stderr, "[odo] cudaMemcpyFromSymbol(d_odo) failed: %s\n", cudaGetErrorString(e));
-}
-
-// Report sizeof(OdoGpuTables) as the device TU sees it. Host compares
-// this against sizeof(DgbOdoTables) on its side.
-extern "C" size_t dgb_odo_gpu_tables_sizeof(void)
-{
-    return sizeof(OdoGpuTables);
-}
-
-extern "C" void dgb_odo_gpu_set_header(const uint32_t header_be[20])
-{
-    cudaMemcpyToSymbol(d_header, header_be, 80, 0, cudaMemcpyHostToDevice);
+    cudaMemcpyToSymbol(d_header, header, 80, 0, cudaMemcpyHostToDevice);
 }
 
 extern "C" void dgb_odo_gpu_set_target(const uint32_t target[8])
@@ -407,131 +400,40 @@ extern "C" void dgb_odo_gpu_set_target(const uint32_t target[8])
     cudaMemcpyToSymbol(d_target, target, 32, 0, cudaMemcpyHostToDevice);
 }
 
-// ---------------------------------------------------------------------------
-// Diagnostic: hash a single nonce and return the full 32-byte result.
-// Uses the same kernel but with throughput=1 and a separate output buffer.
-// ---------------------------------------------------------------------------
-__global__ static void odo_gpu_hash_single_k(uint32_t nonce, uint32_t *d_out)
+extern "C" int dgb_odo_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
+                                uint32_t *nonces, int max_nonces)
 {
-    if (threadIdx.x != 0 || blockIdx.x != 0) return;
-    uint8_t cipher[100];
-    #pragma unroll
-    for (int i = 0; i < 19; i++) {
-        uint32_t w = d_header[i];
-        cipher[4*i + 0] = (uint8_t)( w        & 0xff);
-        cipher[4*i + 1] = (uint8_t)((w >>  8) & 0xff);
-        cipher[4*i + 2] = (uint8_t)((w >> 16) & 0xff);
-        cipher[4*i + 3] = (uint8_t)((w >> 24) & 0xff);
-    }
-    cipher[76] = (uint8_t)( nonce        & 0xff);
-    cipher[77] = (uint8_t)((nonce >>  8) & 0xff);
-    cipher[78] = (uint8_t)((nonce >> 16) & 0xff);
-    cipher[79] = (uint8_t)((nonce >> 24) & 0xff);
-    cipher[80] = 0x01;
-    #pragma unroll
-    for (int i = 81; i < 100; i++) cipher[i] = 0;
+    cudaMemsetAsync(g_d_res[thr_id], 0, sizeof(uint32_t));
+    const dim3 block(ODO_TPB);
+    const dim3 grid((throughput + ODO_TPB - 1) / ODO_TPB);
+    odo_gpu_hash_80<<<grid, block>>>(throughput, startNonce, g_d_sbox[thr_id], g_d_res[thr_id]);
+    if (odo_check("hash_80 launch")) return -1;
+    if (cudaMemcpy(g_h_res[thr_id], g_d_res[thr_id], (1 + ODO_MAX_RESULTS) * sizeof(uint32_t),
+                   cudaMemcpyDeviceToHost) != cudaSuccess)
+        return odo_check("hash_80 result copy");
 
-    odo_encrypt(cipher);
-
-    uint32_t A[25];
-    #pragma unroll
-    for (int i = 0; i < 25; i++) {
-        A[i] = ((uint32_t)cipher[4*i + 0]      ) |
-               ((uint32_t)cipher[4*i + 1] <<  8) |
-               ((uint32_t)cipher[4*i + 2] << 16) |
-               ((uint32_t)cipher[4*i + 3] << 24);
-    }
-    keccakp800_12(A);
-    #pragma unroll
-    for (int i = 0; i < 8; i++) d_out[i] = A[i];
+    int count = (int)g_h_res[thr_id][0];
+    if (count > ODO_MAX_RESULTS) count = ODO_MAX_RESULTS;
+    if (count > max_nonces) count = max_nonces;
+    for (int i = 0; i < count; i++) nonces[i] = g_h_res[thr_id][1 + i];
+    return count;
 }
 
-// Diagnostic: run only OdoCrypt on a supplied 80-byte buffer (no Keccak).
-// Lets us isolate whether the bug is in OdoCrypt or in Keccak-P-800.
-__global__ static void odo_gpu_encrypt_only_k(const uint8_t *d_in, uint8_t *d_out)
-{
-    if (threadIdx.x != 0 || blockIdx.x != 0) return;
-    uint8_t buf[100];
-    #pragma unroll
-    for (int i = 0; i < 80; i++) buf[i] = d_in[i];
-    buf[80] = 0x01;
-    #pragma unroll
-    for (int i = 81; i < 100; i++) buf[i] = 0;
-    odo_encrypt(buf);
-    #pragma unroll
-    for (int i = 0; i < 80; i++) d_out[i] = buf[i];
-}
-
-// Diagnostic: run only Keccak-P-800 12-round permute on a supplied
-// 100-byte state, returning the permuted 100 bytes.
-__global__ static void odo_gpu_keccak_only_k(const uint8_t *d_in, uint8_t *d_out)
-{
-    if (threadIdx.x != 0 || blockIdx.x != 0) return;
-    uint32_t A[25];
-    #pragma unroll
-    for (int i = 0; i < 25; i++) {
-        A[i] = ((uint32_t)d_in[4*i + 0]      ) |
-               ((uint32_t)d_in[4*i + 1] <<  8) |
-               ((uint32_t)d_in[4*i + 2] << 16) |
-               ((uint32_t)d_in[4*i + 3] << 24);
-    }
-    keccakp800_12(A);
-    #pragma unroll
-    for (int i = 0; i < 25; i++) {
-        d_out[4*i + 0] = (uint8_t)( A[i]        & 0xff);
-        d_out[4*i + 1] = (uint8_t)((A[i] >>  8) & 0xff);
-        d_out[4*i + 2] = (uint8_t)((A[i] >> 16) & 0xff);
-        d_out[4*i + 3] = (uint8_t)((A[i] >> 24) & 0xff);
-    }
-}
-
-extern "C" void dgb_odo_gpu_keccak_only(const uint8_t in100[100], uint8_t out100[100])
-{
-    uint8_t *d_in = NULL, *d_out = NULL;
-    cudaMalloc(&d_in,  100);
-    cudaMalloc(&d_out, 100);
-    cudaMemcpy(d_in, in100, 100, cudaMemcpyHostToDevice);
-    odo_gpu_keccak_only_k<<<1, 1>>>(d_in, d_out);
-    cudaDeviceSynchronize();
-    cudaMemcpy(out100, d_out, 100, cudaMemcpyDeviceToHost);
-    cudaFree(d_in);
-    cudaFree(d_out);
-}
-
-extern "C" void dgb_odo_gpu_encrypt_only(const uint8_t in80[80], uint8_t out80[80])
-{
-    uint8_t *d_in = NULL, *d_out = NULL;
-    cudaMalloc(&d_in,  80);
-    cudaMalloc(&d_out, 80);
-    cudaMemcpy(d_in, in80, 80, cudaMemcpyHostToDevice);
-    odo_gpu_encrypt_only_k<<<1, 1>>>(d_in, d_out);
-    cudaDeviceSynchronize();
-    cudaMemcpy(out80, d_out, 80, cudaMemcpyDeviceToHost);
-    cudaFree(d_in);
-    cudaFree(d_out);
-}
-
-extern "C" void dgb_odo_gpu_hash_one(uint32_t nonce, uint32_t out[8])
+extern "C" int dgb_odo_gpu_hash_one(int thr_id, uint32_t nonce, uint32_t out[8])
 {
     uint32_t *d_tmp = NULL;
-    cudaMalloc(&d_tmp, 8 * sizeof(uint32_t));
-    odo_gpu_hash_single_k<<<1, 1>>>(nonce, d_tmp);
-    cudaDeviceSynchronize();
+    if (cudaMalloc(&d_tmp, 8 * sizeof(uint32_t)) != cudaSuccess) return odo_check("hash_one alloc");
+    odo_gpu_hash_one_k<<<1, ODO_TPB>>>(nonce, g_d_sbox[thr_id], d_tmp);
     cudaMemcpy(out, d_tmp, 8 * sizeof(uint32_t), cudaMemcpyDeviceToHost);
     cudaFree(d_tmp);
+    return odo_check("hash_one");
 }
 
-extern "C" void dgb_odo_gpu_scan(int thr_id, uint32_t throughput,
-                                 uint32_t startNonce, uint32_t resNonces[2])
+// Run the device hash code on the host (same source, portable intrinsics).
+extern "C" void dgb_odo_hash_emul(const DgbOdoTables *t, const uint32_t header[20],
+                                  uint32_t out[8])
 {
-    uint32_t init[2] = { UINT32_MAX, UINT32_MAX };
-    cudaMemcpy(g_d_resNonces[thr_id], init, 2*sizeof(uint32_t), cudaMemcpyHostToDevice);
-
-    const uint32_t TPB = 128;
-    dim3 block(TPB);
-    dim3 grid((throughput + TPB - 1) / TPB);
-    odo_gpu_hash_80<<<grid, block>>>(throughput, startNonce, g_d_resNonces[thr_id]);
-    MyStreamSynchronize(NULL, 0, thr_id);
-
-    cudaMemcpy(resNonces, g_d_resNonces[thr_id], 2*sizeof(uint32_t), cudaMemcpyDeviceToHost);
+    g_emul_tables = t;
+    odo_hash_words(header, out, &t->sbox1[0][0], &t->sbox2[0][0]);
+    g_emul_tables = NULL;
 }

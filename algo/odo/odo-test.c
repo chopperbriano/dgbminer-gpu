@@ -1,205 +1,165 @@
-// Self-contained odocrypt test vector. Exercises the CPU reference in
-// algo/odo/odocrypt.cpp and, when available, the GPU kernel in
-// gpu/odo/odocrypt_gpu.cu against a fixed 80-byte input + 32-bit key,
-// printing the resulting 32-byte hash from each. An external odo
-// implementation (e.g. DigiByte Core's) fed the same input + key
-// should produce the identical hash — if it does, our port is correct.
+// --odo-test: self-check of the odocrypt implementation.
+//
+//  1. Key derivation (mainnet 10-day / testnet 1-day interval).
+//  2. Host table builder vs the OdoCrypt constructor.
+//  3. The GPU kernel's hash code, run on the host (dgb_odo_hash_emul),
+//     vs the CPU reference for many random headers and keys. Needs no GPU.
+//  4. If a CUDA device is present: device hash vs CPU, and a mining-kernel
+//     scan with an easy target where every returned nonce is re-hashed on
+//     the CPU.
 
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "gpu/odo/odocrypt_gpu.h"
+
 extern void odo_hash_80_cpu(uint32_t key, const uint32_t data_be[20],
                             uint32_t out[8]);
+extern void odo_snapshot_cpu_tables(uint32_t key, struct DgbOdoTables *out);
+extern int opt_testnet;
 
-#ifdef USE_CUDA
-#include "gpu/odo/odocrypt_gpu.h"
-void dgb_odo_gpu_set_header(const uint32_t header_be[20]);
-void dgb_odo_gpu_hash_one(uint32_t nonce, uint32_t out[8]);
-#endif
+static uint32_t rng_state = 0x12345678u;
+static uint32_t rng(void)
+{
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 17;
+    rng_state ^= rng_state << 5;
+    return rng_state;
+}
+
+static uint32_t odo_t_swab(uint32_t x)
+{
+    return (x << 24) | ((x << 8) & 0x00ff0000u) | ((x >> 8) & 0x0000ff00u) | (x >> 24);
+}
 
 static void print_hash(const char *label, const uint32_t h[8])
 {
-    fprintf(stdout, "%s %08x %08x %08x %08x %08x %08x %08x %08x\n",
+    fprintf(stdout, "  %s %08x %08x %08x %08x %08x %08x %08x %08x\n",
             label, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
 }
 
-void dgb_odo_run_test_vector(void)
+static int hash_le_target(const uint32_t h[8], const uint32_t t[8])
 {
-    // Fixed 80-byte input: bytes 0x01, 0x02, ..., 0x50 as stored in an
-    // LE uint32 array (matching how pdata is laid out on an LE host).
-    // So data_le[0] = 0x04030201, data_le[1] = 0x08070605, etc.
-    uint32_t data_le[20];
-    for (int i = 0; i < 20; i++) {
-        uint32_t b0 = (uint32_t)(4*i + 1);
-        uint32_t b1 = (uint32_t)(4*i + 2);
-        uint32_t b2 = (uint32_t)(4*i + 3);
-        uint32_t b3 = (uint32_t)(4*i + 4);
-        data_le[i] = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+    for (int i = 7; i >= 0; i--) {
+        if (h[i] > t[i]) return 0;
+        if (h[i] < t[i]) return 1;
+    }
+    return 1;
+}
+
+static DgbOdoTables tables_a, tables_b;
+
+int dgb_odo_selftest(void)
+{
+    int failures = 0;
+    fprintf(stdout, "--- odo ---\n");
+
+    // 1. Key derivation.
+    {
+        const int saved = opt_testnet;
+        const uint32_t ntime = 1765584000u + 12345u;
+        opt_testnet = 0;
+        uint32_t k_main = dgb_odo_key(ntime);
+        opt_testnet = 1;
+        uint32_t k_test = dgb_odo_key(ntime);
+        opt_testnet = saved;
+        int ok = (k_main % 864000u == 0) && (k_test % 86400u == 0) &&
+                 k_main <= ntime && ntime - k_main < 864000u &&
+                 k_test <= ntime && ntime - k_test < 86400u;
+        fprintf(stdout, "[1] key(ntime=%u): mainnet=%u testnet=%u  %s\n",
+                ntime, k_main, k_test, ok ? "OK" : "FAIL");
+        failures += !ok;
     }
 
-    // Fixed key: Apr 5, 2026 00:00:00 UTC floored to day boundary.
-    uint32_t key = 0x68e17100u;  // 1,759,449,600 seconds since epoch
-
-    fprintf(stdout, "=== dgbminergpu odocrypt test vector ===\n");
-    fprintf(stdout, "key:  0x%08x\n", key);
-    fprintf(stdout, "data: ");
-    for (int i = 0; i < 80; i++)
-        fprintf(stdout, "%02x", (uint8_t)((data_le[i/4] >> ((i%4)*8)) & 0xff));
-    fprintf(stdout, "\n");
-
-    // The GPU hash_one kernel puts `nonce` in bytes 76..79 of cipher,
-    // overwriting whatever was at data_le[19]. For an apples-to-apples
-    // CPU compare we must do the same: zero out word 19 since we call
-    // hash_one(nonce=0).
-    uint32_t data_le_n0[20];
-    memcpy(data_le_n0, data_le, sizeof(data_le_n0));
-    data_le_n0[19] = 0;
-    uint32_t cpu_hash[8];
-    odo_hash_80_cpu(key, data_le_n0, cpu_hash);
-    print_hash("CPU:", cpu_hash);
-
-    // Diff-check dgb_odo_build_tables vs OdoCrypt's own constructor.
+    // 2. Table builder vs OdoCrypt.
     {
-        extern void odo_snapshot_cpu_tables(uint32_t key, struct DgbOdoTables *out);
-        struct DgbOdoTables mine, theirs;
-        dgb_odo_build_tables(&mine, key);
-        odo_snapshot_cpu_tables(key, &theirs);
-        int diff = memcmp(&mine, &theirs, sizeof(mine));
-        if (diff == 0) {
-            fprintf(stdout, "my builder vs OdoCrypt: identical\n");
-        } else {
-            fprintf(stdout, "my builder vs OdoCrypt: DIFFERENT (!!)\n");
-            const uint8_t *a = (const uint8_t*)&mine;
-            const uint8_t *b = (const uint8_t*)&theirs;
-            for (size_t i = 0; i < sizeof(mine); i++) {
-                if (a[i] != b[i]) {
-                    fprintf(stdout, "  first diff at byte %zu: mine=0x%02x theirs=0x%02x\n",
-                            i, a[i], b[i]);
-                    // Print surrounding 16 bytes of both for context.
-                    size_t start = i > 8 ? i - 8 : 0;
-                    fprintf(stdout, "  mine[%zu..]:", start);
-                    for (int k = 0; k < 16 && start + k < sizeof(mine); k++)
-                        fprintf(stdout, " %02x", a[start+k]);
-                    fprintf(stdout, "\n  theirs[%zu..]:", start);
-                    for (int k = 0; k < 16 && start + k < sizeof(mine); k++)
-                        fprintf(stdout, " %02x", b[start+k]);
-                    fprintf(stdout, "\n");
-                    break;
-                }
-            }
-        }
+        const uint32_t key = 1765584000u;
+        dgb_odo_build_tables(&tables_a, key);
+        odo_snapshot_cpu_tables(key, &tables_b);
+        int ok = memcmp(&tables_a, &tables_b, sizeof(tables_a)) == 0;
+        fprintf(stdout, "[2] table builder vs OdoCrypt: %s\n", ok ? "identical" : "DIFFERENT");
+        failures += !ok;
     }
 
 #ifdef USE_CUDA
-    // GPU path uses the LE-canonical layout, so feed data_le directly.
-    // Requires the OdoCrypt tables for `key` to be on the device first.
-    // Bind this thread to device 0 before any cuda* calls.
+    // 3. GPU hash code on the host vs CPU reference.
     {
-        extern int cudaSetDevice(int);
-        int rc = cudaSetDevice(0);
-        fprintf(stdout, "cudaSetDevice(0) rc=%d\n", rc);
-    }
-    DgbOdoTables tables;
-    dgb_odo_build_tables(&tables, key);
-
-    // Size sanity check — host and device structs must be byte-identical.
-    size_t host_sz = sizeof(DgbOdoTables);
-    size_t dev_sz  = dgb_odo_gpu_tables_sizeof();
-    fprintf(stdout, "sizeof(tables) host=%zu device=%zu %s\n",
-            host_sz, dev_sz, (host_sz == dev_sz) ? "OK" : "MISMATCH (!!)");
-
-    dgb_odo_gpu_set_tables(&tables, host_sz);
-
-    // Read back to confirm upload is bit-exact.
-    DgbOdoTables readback;
-    memset(&readback, 0xee, sizeof(readback));
-    dgb_odo_gpu_readback_tables(&readback, host_sz);
-    int tdiff = memcmp(&tables, &readback, host_sz);
-    fprintf(stdout, "__constant__ readback: %s\n",
-            (tdiff == 0) ? "identical to host tables"
-                         : "DIFFERENT from host tables (!!)");
-    if (tdiff != 0) {
-        // Find first differing byte.
-        const uint8_t *a = (const uint8_t*)&tables;
-        const uint8_t *b = (const uint8_t*)&readback;
-        for (size_t i = 0; i < host_sz; i++) {
-            if (a[i] != b[i]) {
-                fprintf(stdout, "  first diff at byte %zu: host=0x%02x dev=0x%02x\n",
-                        i, a[i], b[i]);
-                break;
+        const int N = 48;
+        int match = 0;
+        uint32_t key = 0;
+        for (int c = 0; c < N; c++) {
+            uint32_t hdr[20], cpu_h[8], emu_h[8];
+            if (c % 8 == 0) {   // new key every 8 cases
+                key = (rng() % 4000u) * 864000u;
+                dgb_odo_build_tables(&tables_a, key);
+            }
+            for (int i = 0; i < 20; i++) hdr[i] = rng();
+            odo_hash_80_cpu(key, hdr, cpu_h);
+            dgb_odo_hash_emul(&tables_a, hdr, emu_h);
+            if (memcmp(cpu_h, emu_h, sizeof(cpu_h)) == 0) match++;
+            else if (match == c) {
+                fprintf(stdout, "  first mismatch, case %d key %u:\n", c, key);
+                print_hash("cpu:", cpu_h);
+                print_hash("emu:", emu_h);
             }
         }
+        fprintf(stdout, "[3] GPU hash code (host-emulated) vs CPU: %d/%d match  %s\n",
+                match, N, match == N ? "OK" : "FAIL");
+        failures += (match != N);
     }
 
-    dgb_odo_gpu_set_header(data_le);
+    // 4. On-device checks.
+    if (dgb_odo_gpu_init(0, 0) != 0) {
+        fprintf(stdout, "[4] no usable CUDA device: device checks skipped\n");
+    } else {
+        const uint32_t key = 1765584000u;
+        uint32_t hdr[20];
+        for (int i = 0; i < 20; i++) hdr[i] = rng();
+        dgb_odo_build_tables(&tables_a, key);
+        dgb_odo_gpu_set_tables(0, &tables_a);
+        dgb_odo_gpu_set_header(hdr);
 
-    // Stage 1 diagnostic: compare OdoCrypt-only outputs (no Keccak).
-    {
-        extern void odo_encrypt_only_cpu(uint32_t key, const unsigned char in80[80],
-                                         unsigned char out80[80]);
-        unsigned char in80[80];
-        for (int i = 0; i < 80; i++)
-            in80[i] = (unsigned char)((data_le[i/4] >> ((i%4)*8)) & 0xff);
-        unsigned char cpu_enc[80], gpu_enc[80];
-        odo_encrypt_only_cpu(key, in80, cpu_enc);
-        dgb_odo_gpu_encrypt_only(in80, gpu_enc);
-        int enc_diff = memcmp(cpu_enc, gpu_enc, 80);
-        fprintf(stdout, "OdoCrypt only (CPU vs GPU): %s\n",
-                (enc_diff == 0) ? "match" : "DIFFER (!!)");
-        if (enc_diff != 0) {
-            for (size_t i = 0; i < 80; i++) {
-                if (cpu_enc[i] != gpu_enc[i]) {
-                    fprintf(stdout, "  first diff at byte %zu: cpu=0x%02x gpu=0x%02x\n",
-                            i, cpu_enc[i], gpu_enc[i]);
-                    break;
-                }
+        int dev_ok = 1;
+        for (uint32_t nonce = 0; nonce < 4; nonce++) {
+            uint32_t h[20], cpu_h[8], gpu_h[8];
+            memcpy(h, hdr, sizeof(h));
+            h[19] = odo_t_swab(nonce * 0x01010101u + 7);
+            odo_hash_80_cpu(key, h, cpu_h);
+            if (dgb_odo_gpu_hash_one(0, nonce * 0x01010101u + 7, gpu_h) != 0 ||
+                memcmp(cpu_h, gpu_h, sizeof(cpu_h)) != 0) {
+                dev_ok = 0;
+                print_hash("cpu:", cpu_h);
+                print_hash("gpu:", gpu_h);
             }
-            fprintf(stdout, "  cpu_enc: ");
-            for (int i = 0; i < 16; i++) fprintf(stdout, "%02x", cpu_enc[i]);
-            fprintf(stdout, "\n  gpu_enc: ");
-            for (int i = 0; i < 16; i++) fprintf(stdout, "%02x", gpu_enc[i]);
-            fprintf(stdout, "\n");
         }
-    }
+        fprintf(stdout, "[4a] device hash vs CPU: %s\n", dev_ok ? "OK" : "FAIL");
+        failures += !dev_ok;
 
-    // Stage 2 diagnostic: compare Keccak-P-800 only.
-    {
-        extern void odo_keccak_only_cpu(const unsigned char in100[100],
-                                        unsigned char out100[100]);
-        unsigned char state_in[100];
-        for (int i = 0; i < 100; i++) state_in[i] = (unsigned char)i;
-        unsigned char cpu_k[100], gpu_k[100];
-        odo_keccak_only_cpu(state_in, cpu_k);
-        dgb_odo_gpu_keccak_only(state_in, gpu_k);
-        int kdiff = memcmp(cpu_k, gpu_k, 100);
-        fprintf(stdout, "Keccak-P-800 only (CPU vs GPU): %s\n",
-                (kdiff == 0) ? "match" : "DIFFER (!!)");
-        if (kdiff != 0) {
-            for (size_t i = 0; i < 100; i++) {
-                if (cpu_k[i] != gpu_k[i]) {
-                    fprintf(stdout, "  first diff at byte %zu: cpu=0x%02x gpu=0x%02x\n",
-                            i, cpu_k[i], gpu_k[i]);
-                    break;
-                }
-            }
-            fprintf(stdout, "  cpu_k: ");
-            for (int i = 0; i < 32; i++) fprintf(stdout, "%02x", cpu_k[i]);
-            fprintf(stdout, "\n  gpu_k: ");
-            for (int i = 0; i < 32; i++) fprintf(stdout, "%02x", gpu_k[i]);
-            fprintf(stdout, "\n");
+        // Easy target: about 1 hit per 4096 nonces.
+        uint32_t target[8];
+        for (int i = 0; i < 7; i++) target[i] = 0xffffffffu;
+        target[7] = 0x000fffffu;
+        dgb_odo_gpu_set_target(target);
+        uint32_t found[8];
+        int nf = dgb_odo_gpu_scan(0, 1u << 16, 1000u, found, 8);
+        int good = 0;
+        for (int k = 0; k < nf; k++) {
+            uint32_t h[20], vh[8];
+            memcpy(h, hdr, sizeof(h));
+            h[19] = odo_t_swab(found[k]);
+            odo_hash_80_cpu(key, h, vh);
+            good += hash_le_target(vh, target);
         }
+        int scan_ok = nf > 0 && good == nf;
+        fprintf(stdout, "[4b] mining kernel: %d nonces returned, %d pass CPU check  %s\n",
+                nf, good, scan_ok ? "OK" : "FAIL");
+        failures += !scan_ok;
+        dgb_odo_gpu_free(0);
     }
-
-    uint32_t gpu_hash[8];
-    dgb_odo_gpu_hash_one(0u, gpu_hash);
-    print_hash("GPU:", gpu_hash);
-
-    int match = 1;
-    for (int i = 0; i < 8; i++) if (cpu_hash[i] != gpu_hash[i]) match = 0;
-    fprintf(stdout, "CPU == GPU: %s\n", match ? "YES" : "NO (!!)");
 #else
-    fprintf(stdout, "GPU:  (CUDA not built in)\n");
+    fprintf(stdout, "[3,4] CUDA not built in: GPU checks skipped\n");
 #endif
-    fprintf(stdout, "========================================\n");
+
+    return failures;
 }

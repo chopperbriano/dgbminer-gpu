@@ -26,9 +26,22 @@ static void skein_verify_cpu(void *state, const void *input)
     memcpy(state, hash, 32);
 }
 
-// Default throughput: 1<<20 (1M) nonces per scan. Tunable later via
-// --gpu-intensity. Small enough that work_restart checks stay responsive.
-#define DGB_SKEIN_GPU_THROUGHPUT (1U << 20)
+// Exposed for --selftest.
+void skein_verify_cpu_pub(void *state, const void *input)
+{
+    skein_verify_cpu(state, input);
+}
+
+// Skein+SHA256 is cheap per nonce, so it uses a batch 4x (2 intensity
+// steps) larger than --gpu-intensity: at the default that is 8M nonces,
+// several ms on a fast card, so launch/sync overhead stays small.
+static uint32_t skein_batch_size(void)
+{
+    int n = opt_gpu_intensity + 2;
+    if (n < 8)  n = 8;
+    if (n > 28) n = 28;
+    return 1u << n;
+}
 
 static int g_skein_gpu_inited[16] = { 0 };  // DGB_MAX_GPUS
 
@@ -49,7 +62,7 @@ int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
             *hashes_done = 0;
             return 0;
         }
-        if (dgb_skein_gpu_init(thr_id, device_id, DGB_SKEIN_GPU_THROUGHPUT) != 0) {
+        if (dgb_skein_gpu_init(thr_id, device_id, skein_batch_size()) != 0) {
             // Fallback: reject this scan — the CPU path will be used
             // on the next work item if the user passes --no-gpu.
             *hashes_done = 0;
@@ -67,25 +80,27 @@ int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
 
     const uint64_t target64 = ((uint64_t*)ptarget)[3];
 
+    const uint32_t batch = skein_batch_size();
     do {
-        uint32_t throughput = DGB_SKEIN_GPU_THROUGHPUT;
+        uint32_t throughput = batch;
         if ((uint64_t)n + throughput > max_nonce)
             throughput = max_nonce - n;
+        if (throughput == 0) break;
 
-        uint32_t found = dgb_skein_gpu_scan(thr_id, throughput, n, target64);
+        uint32_t found[2];
+        found[0] = dgb_skein_gpu_scan(thr_id, throughput, n, target64, &found[1]);
 
-        *hashes_done = n - first_nonce + throughput;
-
-        if (found != UINT32_MAX && found != 0) {
+        for (int k = 0; k < 2; k++) {
+            if (found[k] == UINT32_MAX) continue;
+            if (k == 1 && found[1] == found[0]) continue;
             // Verify on CPU before submitting.
             uint32_t vhash[8];
-            endiandata[19] = swab32(found);
+            endiandata[19] = swab32(found[k]);
             skein_verify_cpu(vhash, endiandata);
-            if (vhash[7] <= ptarget[7] && fulltest(vhash, ptarget)) {
-                pdata[19] = found;
+            if (valid_hash(vhash, ptarget)) {
+                pdata[19] = found[k];
                 submit_solution(work, vhash, mythr);
             }
-            // Continue past the hit regardless of validation result.
         }
 
         n += throughput;
