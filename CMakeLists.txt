@@ -57,6 +57,7 @@ set(DGB_SOURCES
     malloc-huge.c
     multialgo.c
     util.c
+    net.c
 
     algo/cubehash/cubehash_sse2.c
     algo/cubehash/sph_cubehash.c
@@ -64,12 +65,10 @@ set(DGB_SOURCES
     algo/luffa/luffa_for_sse2.c
     algo/qubit/qubit-gate.c
     algo/qubit/qubit.c
-    algo/scrypt/scrypt-core-4way.c
     algo/scrypt/scrypt.c
     algo/shavite/sph_shavite.c
-    algo/sha/sha256-hash-4way.c
     algo/sha/sha256.c
-    algo/sha/sha256d-4way.c
+    algo/sha/sha256d-gate.c
     algo/sha/sha256d.c
     algo/sha/sph_sha2.c
     algo/simd/nist.c
@@ -98,7 +97,6 @@ set(DGB_SOURCES
 
     compat/getopt/getopt_long.c
     compat/winansi.c
-    compat/legacy_iob.c
 
     # Windows resource (app icon + version metadata)
     res/cpuminer.rc
@@ -191,7 +189,6 @@ target_compile_definitions(dgbminergpu PRIVATE
     _CONSOLE
     _CRT_SECURE_NO_WARNINGS
     _WINSOCK_DEPRECATED_NO_WARNINGS
-    CURL_STATICLIB
     __SSE2__
     NOMINMAX
     # AVX2 porting attempted but hit MSVC codegen crashes (see git history
@@ -251,43 +248,14 @@ target_link_directories(dgbminergpu PRIVATE ${DGB_LIBDIR_X64} ${DGB_LIBDIR})
 
 target_link_libraries(dgbminergpu PRIVATE
     ${DGB_LIBDIR_X64}/pthreadVC3.lib
-    ${DGB_LIBDIR_X64}/libcurl_a.lib
-    # jansson built from source above, not linked from prebuilt .lib
-    # Windows system libs required by static libcurl + winsock
+    # jansson is built from source above. Networking is Winsock + Schannel
+    # (net.c): no libcurl, no OpenSSL.
     ws2_32
-    wldap32
-    crypt32
-    normaliz
+    secur32
     advapi32
     user32
-    # Legacy CRT shim: bundled libcurl_a.lib was built against older MSVC
-    # runtime that references __iob_func; this lib provides the shim.
-    legacy_stdio_definitions
 )
 
-# ---------------------------------------------------------------------------
-# OpenSSL (required by the static libcurl_a.lib we bundle)
-#
-# Install via vcpkg:
-#   git clone https://github.com/microsoft/vcpkg.git C:/vcpkg
-#   C:/vcpkg/bootstrap-vcpkg.bat
-#   C:/vcpkg/vcpkg install openssl:x64-windows-static
-#
-# Configure this project with:
-#   -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
-#   -DVCPKG_TARGET_TRIPLET=x64-windows-static
-#
-# Or let us find it at the conventional location:
-# ---------------------------------------------------------------------------
-if(NOT TARGET OpenSSL::SSL)
-    if(EXISTS "C:/vcpkg/installed/x64-windows-static/lib/libcrypto.lib")
-        set(OPENSSL_ROOT_DIR "C:/vcpkg/installed/x64-windows-static")
-        set(OPENSSL_USE_STATIC_LIBS TRUE)
-    endif()
-    find_package(OpenSSL REQUIRED)
-endif()
-
-target_link_libraries(dgbminergpu PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 
 # ---------------------------------------------------------------------------
 # CUDA runtime linkage

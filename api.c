@@ -315,7 +315,7 @@ static void json_summary(char *out, size_t outlen)
 	JAPPEND("\"pool\":{\"url\":");
 	p = json_str(p, end, short_url ? short_url : "");
 	JAPPEND(",\"connected\":%s,\"difficulty\":%.6g},",
-	        stratum.curl ? "true" : "false", stratum_diff);
+	        stratum.conn ? "true" : "false", stratum_diff);
 	JAPPEND("\"shares\":{\"accepted\":%u,\"rejected\":%u,\"blocks\":%u},",
 	        accepted_share_count, rejected_share_count, solved_block_count);
 	JAPPEND("\"gpus\":[");

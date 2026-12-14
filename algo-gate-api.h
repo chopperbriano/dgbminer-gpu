@@ -53,13 +53,8 @@ BOOL ( *miner_thread_init )     ( int );
 // Get thread local copy of blockheader with unique nonce.
 void ( *get_new_work )          ( struct work*, struct work*, int, uint32_t* );
 
-// Decode getwork blockheader
-BOOL ( *work_decode )           ( struct work* );
 
-// Extra getwork data
-void ( *decode_extra_data )     ( struct work*, uint64_t* );
 
-BOOL ( *submit_getwork_result ) ( CURL*, struct work* );
 
 void ( *gen_merkle_root )       ( char*, struct stratum_ctx* );
 
@@ -73,7 +68,6 @@ void ( *build_block_header )    ( struct work*, uint32_t, uint32_t*,
 // Build mining.submit message
 void ( *build_stratum_request ) ( char*, struct work*, struct stratum_ctx* );
 
-char* ( *malloc_txs_request )   ( struct work* );
 
 // Big endian or little endian
 void ( *set_work_data_endian )  ( struct work* );
@@ -84,7 +78,6 @@ BOOL ( *do_this_thread )        ( int );
 // After do_this_thread
 void ( *resync_threads )        ( int, struct work* );
 
-json_t* ( *longpoll_rpc_call )  ( CURL*, int*, char* );
 
 set_t optimizations;
 int  ( *get_work_data_size )     ();
@@ -189,16 +182,11 @@ void std_get_new_work( struct work *work, struct work *g_work, int thr_id,
 void sha256d_gen_merkle_root( char *merkle_root, struct stratum_ctx *sctx );
 void SHA256_gen_merkle_root ( char *merkle_root, struct stratum_ctx *sctx );
 
-BOOL std_le_work_decode( struct work *work );
-BOOL std_be_work_decode( struct work *work );
 
-BOOL std_le_submit_getwork_result( CURL *curl, struct work *work );
-BOOL std_be_submit_getwork_result( CURL *curl, struct work *work );
 
 void std_le_build_stratum_request( char *req, struct work *work );
 void std_be_build_stratum_request( char *req, struct work *work );
 
-char* std_malloc_txs_request( struct work *work );
 
 // Default is do_nothing, little endian is assumed
 void set_work_data_big_endian( struct work *work );
@@ -210,7 +198,6 @@ void std_build_block_header( struct work* g_work, uint32_t version,
 
 void std_build_extraheader( struct work *work, struct stratum_ctx *sctx );
 
-json_t* std_longpoll_rpc_call( CURL *curl, int *err, char *lp_url );
 
 int std_get_work_data_size();
 

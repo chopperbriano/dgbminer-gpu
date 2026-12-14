@@ -13,10 +13,8 @@ kernel. Algorithm kernels land in Milestone 2.
   - Download: https://developer.nvidia.com/cuda-downloads
   - During install, confirm the "Visual Studio Integration" component is
     selected so the CUDA MSBuild rules are registered
-- **NVIDIA GPU with compute capability 5.0 or newer**
+- **NVIDIA GPU with compute capability 5.2 or newer**
   (GTX 9xx / 10xx / 16xx / 20xx / 30xx / 40xx, or equivalent Tesla/Quadro)
-- **vcpkg** with `openssl:x64-windows-static` installed (same as the CPU
-  build — see `CMakeLists.txt` for the one-time setup)
 
 Verify CUDA is visible:
 
@@ -33,8 +31,6 @@ equivalent), at the repo root:
 ```
 cmake -S . -B build -G Ninja ^
   -DCMAKE_BUILD_TYPE=Release ^
-  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake ^
-  -DVCPKG_TARGET_TRIPLET=x64-windows-static ^
   -DWITH_CUDA=ON ^
   "-DCUDA_ARCHS=75;86" ^
   "-DCMAKE_CUDA_COMPILER=C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.6/bin/nvcc.exe"
@@ -71,8 +67,6 @@ and pass only that value, e.g. for an RTX 3080 (CC 8.6):
 
 ```
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 ^
-  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake ^
-  -DVCPKG_TARGET_TRIPLET=x64-windows-static ^
   -DWITH_CUDA=ON -DCUDA_ARCHS="86"
 ```
 

@@ -7,7 +7,7 @@
 #include "algo-gate-api.h"
 #include <windows.h>
 #include "algo/qubit/qubit-gate.h"
-#include "algo/sha/sha256d-4way.h"
+extern bool register_sha256d_algo(algo_gate_t* gate);
 #include "algo/skein/skein-gate.h"
 #include "miner.h"
 
@@ -233,18 +233,13 @@ void init_algo_gate( algo_gate_t* gate )
    gate->scanhash                = (void*)&scanhash_generic;
    gate->hash                    = (void*)&null_hash;
    gate->get_new_work            = (void*)&std_get_new_work;
-   gate->work_decode             = (void*)&std_le_work_decode;
-   gate->decode_extra_data       = (void*)&do_nothing;
    gate->gen_merkle_root         = (void*)&sha256d_gen_merkle_root;
    gate->build_stratum_request   = (void*)&std_le_build_stratum_request;
-   gate->malloc_txs_request      = (void*)&std_malloc_txs_request;
-   gate->submit_getwork_result   = (void*)&std_le_submit_getwork_result;
    gate->build_block_header      = (void*)&std_build_block_header;
    gate->build_extraheader       = (void*)&std_build_extraheader;
    gate->set_work_data_endian    = (void*)&do_nothing;
    gate->resync_threads          = (void*)&do_nothing;
    gate->do_this_thread          = (void*)&return_true;
-   gate->longpoll_rpc_call       = (void*)&std_longpoll_rpc_call;
    gate->get_work_data_size      = (void*)&std_get_work_data_size;
    gate->optimizations           = EMPTY_SET;
    gate->ntime_index             = STD_NTIME_INDEX;

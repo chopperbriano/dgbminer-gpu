@@ -5,8 +5,6 @@
 
 #if defined(_MSC_VER)
 
-#define HAVE_LIBCURL 1
-#define CURL_HAS_KEEPALIVE 1
 #define HAVE_CURSES 1
 #define HAVE_ADL 1
 
@@ -56,10 +54,6 @@
 #pragma comment(lib, "OpenCL.lib")
 #pragma comment(lib, "jansson.lib")
 
-#ifdef HAVE_LIBCURL
-#define CURL_STATICLIB 1
-#pragma comment(lib, "libcurl_a.lib")
-#endif
 
 #ifdef HAVE_CURSES
 #pragma comment(lib, "pdcurses.lib")

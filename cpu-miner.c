@@ -12,7 +12,7 @@
 #include <time.h>
 #include <signal.h>
 #include <memory.h>
-#include <curl/curl.h>
+#include "net.h"
 #include <jansson.h>
 #include <Windows.h>
 //#include <openssl/sha.h>
@@ -439,577 +439,6 @@ void work_copy(struct work *dest, const struct work *src)
 
 int std_get_work_data_size() { return STD_WORK_DATA_SIZE; }
 
-// Default
-BOOL  std_le_work_decode( struct work *work )
-{
-    int i;
-    const int adata_sz    = algo_gate.get_work_data_size() / 4;
-//    const int atarget_sz  = ARRAY_SIZE(work->target);
-
-    for ( i = 0; i < adata_sz; i++ )
-          work->data[i] = le32dec( work->data + i );
-    for ( i = 0; i < 8; i++ )
-          work->target[i] = le32dec( work->target + i );
-    return TRUE;
-}
-
-BOOL  std_be_work_decode( struct work *work )
-{
-    int i;
-    const int adata_sz    = algo_gate.get_work_data_size() / 4;
-//    const int atarget_sz  = ARRAY_SIZE(work->target);
-
-    for ( i = 0; i < adata_sz; i++ )
-          work->data[i] = be32dec( work->data + i );
-    for ( i = 0; i < 8; i++ )
-          work->target[i] = le32dec( work->target + i );
-    return TRUE;
-}
-
-static BOOL  work_decode( const json_t *val, struct work *work )
-{
-    const int data_size   = algo_gate.get_work_data_size();
-    const int target_size = sizeof(work->target);
-
-    if (unlikely( !jobj_binary(val, "data", work->data, data_size) ))
-    {
-       applog(LOG_ERR, "JSON invalid data");
-       return FALSE;
-    }
-    if (unlikely( !jobj_binary(val, "target", work->target, target_size) ))
-    {
-       applog(LOG_ERR, "JSON invalid target");
-       return FALSE;
-    }
-
-    if ( unlikely( !algo_gate.work_decode( work ) ) )
-        return FALSE;
-
-    // many of these aren't used solo.
-    net_diff =
-    work->targetdiff = 
-    stratum_diff =
-    last_targetdiff = hash_to_diff( work->target );
-    work->sharediff = 0;
-    algo_gate.decode_extra_data( work, &net_blocks );
-
-    return TRUE;
-}
-
-// Only used for net_hashrate with GBT/getwork, data is from previous block.
-static const char *info_req =
-"{\"method\": \"getmininginfo\", \"params\": [], \"id\":8}\r\n";
-
-static BOOL  get_mininginfo( CURL *curl, struct work *work )
-{
-	if ( have_stratum || !allow_mininginfo )
-		return FALSE;
-
-	int curl_err = 0;
-	json_t *val = json_rpc_call( curl, rpc_url, rpc_userpass, info_req,
-                                &curl_err, 0 );
-
-	if ( !val && curl_err == -1 )
-   {
-		allow_mininginfo = FALSE;
-      applog( LOG_NOTICE, "\"getmininginfo\" not supported, some stats not available" );
-		return FALSE;
-	}
-
-   json_t *res = json_object_get( val, "result" );
-   // "blocks": 491493 (= current work height - 1)
-   // "difficulty": 0.99607860999999998
-   // "networkhashps": 56475980
-   if ( res )
-   {
-      double difficulty = 0.;
-  		json_t *key = json_object_get( res, "difficulty" );
-   	if ( key )
-      {
-	   	if ( json_is_object( key ) )
-		   	key = json_object_get( key, "proof-of-work" );
-		   if ( json_is_real( key ) )
-			   difficulty = json_real_value( key );
-	   }
-
-      key = json_object_get( res, "networkhashps" );
-      if ( key )
-      {
-         if ( json_is_integer( key ) )
-            net_hashrate = (double) json_integer_value( key );
-         else if ( json_is_real( key ) )
-            net_hashrate = (double) json_real_value( key );
-      }
-
-      key = json_object_get( res, "blocks" );
-	   if ( key && json_is_integer( key ) )
-		  	net_blocks = json_integer_value( key );
-
-      if ( opt_debug )
-         applog( LOG_INFO,"getmininginfo: difficulty %.5g, networkhashps %.5g, blocks %d", difficulty, net_hashrate, net_blocks );
-
-      if ( !work->height )
-      {
-	      // complete missing data from getwork
-         if ( opt_debug )
-            applog( LOG_DEBUG, "work height set by getmininginfo" );
-	      work->height = (uint32_t) net_blocks + 1;
-	      if ( work->height > g_work.height )
-            restart_threads();
-	   }  // res
-	}
-	json_decref( val );
-	return TRUE;
-}
-
-// hodl needs 4 but leave it at 3 until gbt better understood
-//#define BLOCK_VERSION_CURRENT 3
-#define BLOCK_VERSION_CURRENT 4
-
-static BOOL  gbt_work_decode( const json_t *val, struct work *work )
-{
-   //uint32_t prevhash[8] __attribute__ ((aligned (32)));
-   //uint32_t target[8] __attribute__ ((aligned (32)));
-   //unsigned char final_sapling_hash[32] __attribute__ ((aligned (32)));
-    // Windows specific alignment directive
-    __declspec(align(32)) uint32_t prevhash[8];
-    __declspec(align(32)) uint32_t target[8];
-    __declspec(align(32)) unsigned char final_sapling_hash[32];
-
-   uint32_t version, curtime, bits;
-   int cbtx_size;
-   uchar *cbtx = NULL;
-   int tx_count, tx_size;
-   uchar txc_vi[9];
-   uchar(*merkle_tree)[32] = NULL;
-   BOOL  coinbase_append = FALSE;
-   BOOL  submit_coinbase = FALSE;
-   BOOL  version_force = FALSE;
-   BOOL  version_reduce = FALSE;
-   json_t *tmp, *txa;
-   BOOL  rc = FALSE;
-   int i, n;
-   BOOL  segwit = FALSE;
-
-   tmp = json_object_get( val, "rules" );
-   if ( tmp && json_is_array( tmp ) )
-   {
-      n = json_array_size( tmp );
-      for ( i = 0; i < n; i++ )
-      {
-         const char *s = json_string_value( json_array_get( tmp, i ) );
-         if ( !s )
-            continue;
-         if ( !strcmp( s, "segwit" ) || !strcmp( s, "!segwit" ) )
-         {
-            segwit = TRUE;
-            if ( opt_debug )
-               applog( LOG_INFO, "GBT: SegWit is enabled" );
-         }
-      }
-   }
-
-   tmp = json_object_get( val, "mutable" );
-   if ( tmp && json_is_array( tmp ) )
-   {
-      n = (int) json_array_size( tmp );
-      for ( i = 0; i < n; i++ )
-      {
-         const char *s = json_string_value( json_array_get( tmp, i ) );
-         if ( !s )
-            continue;
-         if      ( !strcmp( s, "coinbase/append" ) ) coinbase_append = TRUE;
-         else if ( !strcmp( s, "submit/coinbase" ) ) submit_coinbase = TRUE;
-         else if ( !strcmp( s, "version/force"   ) ) version_force   = TRUE;
-         else if ( !strcmp( s, "version/reduce"  ) ) version_reduce  = TRUE;
-      }
-   }
-
-   tmp = json_object_get( val, "height" );
-   if ( !tmp || !json_is_integer( tmp ) )
-   {
-      applog( LOG_ERR, "JSON invalid height" );
-      goto out;
-   }
-   work->height = (int) json_integer_value( tmp );
-
-   // DGB MultiAlgo: tell the multialgo unit which algo the node wants
-   // for this block so it can flag a mismatch against the user's -a.
-   {
-      json_t *pa = json_object_get( val, "pow_algo" );
-      if ( pa && json_is_string( pa ) )
-         ma_set_block_algo( json_string_value( pa ), algo_names[opt_algo] );
-   }
-
-   tmp = json_object_get(val, "version");
-   if ( !tmp || !json_is_integer( tmp ) )
-   {
-      applog( LOG_ERR, "JSON invalid version" );
-      goto out;
-   }
-   version = (uint32_t) json_integer_value( tmp );
-   // yescryptr8g uses block version 5 and sapling.
-   if ( opt_sapling )
-      work->sapling = TRUE;
-   if ( (version & 0xffU) > BLOCK_VERSION_CURRENT )
-   {
-      if ( version_reduce )
-         version = ( version & ~0xffU ) | BLOCK_VERSION_CURRENT;
-      else if ( have_gbt && allow_getwork && !version_force )
-      {
-         applog( LOG_DEBUG, "Switching to getwork, gbt version %d", version );
-         have_gbt = FALSE;
-         goto out;
-      }
-      else if ( !version_force )
-      {
-         applog(LOG_ERR, "Unrecognized block version: %u", version);
-         goto out;
-      }
-   }
-
-   if ( unlikely( !jobj_binary(val, "previousblockhash", prevhash,
-        sizeof(prevhash)) ) )
-   {
-      applog( LOG_ERR, "JSON invalid previousblockhash" );
-      goto out;
-   }
-
-   tmp = json_object_get( val, "curtime" );
-   if ( !tmp || !json_is_integer( tmp ) )
-   {
-      applog( LOG_ERR, "JSON invalid curtime" );
-      goto out;
-   }
-   curtime = (uint32_t) json_integer_value(tmp);
-
-   if ( unlikely( !jobj_binary( val, "bits", &bits, sizeof(bits) ) ) )
-   {
-      applog(LOG_ERR, "JSON invalid bits");
-      goto out;
-   }
-
-   if ( work->sapling )
-   {
-      if ( unlikely( !jobj_binary( val, "finalsaplingroothash",
-                  final_sapling_hash, sizeof(final_sapling_hash) ) ) )
-      {
-         applog( LOG_ERR, "JSON invalid finalsaplingroothash" );
-         goto out;
-      }
-   }
-
-   /* find count and size of transactions */
-   txa = json_object_get(val, "transactions" );
-   if ( !txa || !json_is_array( txa ) )
-   {
-      applog( LOG_ERR, "JSON invalid transactions" );
-      goto out;
-   }
-   tx_count = (int) json_array_size( txa );
-   tx_size = 0;
-   for ( i = 0; i < tx_count; i++ )
-   {
-      const json_t *tx = json_array_get( txa, i );
-      const char *tx_hex = json_string_value( json_object_get( tx, "data" ) );
-      if ( !tx_hex )
-      {
-         applog( LOG_ERR, "JSON invalid transactions" );
-         goto out;
-      }
-      tx_size += (int) ( strlen( tx_hex ) / 2 );
-   }
-
-   /* build coinbase transaction */
-   tmp = json_object_get( val, "coinbasetxn" );
-   if ( tmp )
-   {
-      const char *cbtx_hex = json_string_value( json_object_get( tmp, "data" ));
-      cbtx_size = cbtx_hex ? (int) strlen( cbtx_hex ) / 2 : 0;
-      cbtx = (uchar*) malloc( cbtx_size + 100 );
-      if ( cbtx_size < 60 || !hex2bin( cbtx, cbtx_hex, cbtx_size ) )
-      {
-         applog( LOG_ERR, "JSON invalid coinbasetxn" );
-         goto out;
-      }
-   }
-   else
-   {
-      int64_t cbvalue;
-      if ( !pk_script_size )
-      {
-         if ( allow_getwork )
-         {
-            applog( LOG_INFO, "No payout address provided, switching to getwork");
-            have_gbt = FALSE;
-         }
-         else
-            applog( LOG_ERR, "No payout address provided" );
-         goto out;
-      }
-      tmp = json_object_get( val, "coinbasevalue" );
-      if ( !tmp || !json_is_number( tmp ) )
-      {
-         applog( LOG_ERR, "JSON invalid coinbasevalue" );
-         goto out;
-      }
-      cbvalue = (int64_t) ( json_is_integer( tmp ) ? json_integer_value( tmp )
-                                                   : json_number_value( tmp ) );
-      cbtx = (uchar*) malloc(256);
-      le32enc( (uint32_t *)cbtx, 1 ); /* version */
-      cbtx[4] = 1; /* in-counter */
-      memset( cbtx+5, 0x00, 32 ); /* prev txout hash */
-      le32enc( (uint32_t *)(cbtx+37), 0xffffffff ); /* prev txout index */
-      cbtx_size = 43;
-      /* BIP 34: height in coinbase */
-      for ( n = work->height; n; n >>= 8 )
-         cbtx[cbtx_size++] = n & 0xff;
-      /* If the last byte pushed is >= 0x80, then we need to add
-         another zero byte to signal that the block height is a
-         positive number.  */
-      if (cbtx[cbtx_size - 1] & 0x80)
-         cbtx[cbtx_size++] = 0;
-      cbtx[42] = cbtx_size - 43;
-      cbtx[41] = cbtx_size - 42; /* scriptsig length */
-      le32enc( (uint32_t *)( cbtx+cbtx_size ), 0xffffffff ); /* sequence */
-      cbtx_size += 4;
-      cbtx[cbtx_size++] = segwit ? 2 : 1; /* out-counter */
-      le32enc( (uint32_t *)( cbtx+cbtx_size) , (uint32_t)cbvalue ); /* value */
-      le32enc( (uint32_t *)( cbtx+cbtx_size+4 ), cbvalue >> 32 );
-      cbtx_size += 8;
-      cbtx[ cbtx_size++ ] = (uint8_t) pk_script_size; /* txout-script length */
-      memcpy( cbtx+cbtx_size, pk_script, pk_script_size );
-      cbtx_size += (int) pk_script_size;
-
-       if ( segwit )
-       {
-          unsigned char (*wtree)[32] = calloc(tx_count + 2, 32);
-         memset(cbtx+cbtx_size, 0, 8); /* value */
-         cbtx_size += 8;
-         cbtx[cbtx_size++] = 38; /* txout-script length */
-         cbtx[cbtx_size++] = 0x6a; /* txout-script */
-         cbtx[cbtx_size++] = 0x24;
-         cbtx[cbtx_size++] = 0xaa;
-         cbtx[cbtx_size++] = 0x21;
-         cbtx[cbtx_size++] = 0xa9;
-         cbtx[cbtx_size++] = 0xed;
-         for ( i = 0; i < tx_count; i++ )
-         {
-            const json_t *tx = json_array_get( txa, i );
-            const json_t *hash = json_object_get(tx, "hash" );
-            if ( !hash || !hex2bin( wtree[1+i],
-                                    json_string_value( hash ), 32 ) )
-            {
-               applog(LOG_ERR, "JSON invalid transaction hash");
-               free(wtree);
-               goto out;
-            }
-            memrev( wtree[1+i], 32 );
-         }
-         n = tx_count + 1;
-         while ( n > 1 )
-         {
-            if ( n % 2 )
-               memcpy( wtree[n], wtree[n-1], 32 );
-            n = ( n + 1 ) / 2;
-            for ( i = 0; i < n; i++ )
-               sha256d( wtree[i], wtree[2*i], 64 );
-         }
-         memset( wtree[1], 0, 32 );  // witness reserved value = 0
-         sha256d( cbtx+cbtx_size, wtree[0], 64 );
-         cbtx_size += 32;
-         free( wtree );
-      }
-
-      le32enc( (uint32_t *)( cbtx+cbtx_size ), 0 ); /* lock time */
-      cbtx_size += 4;
-      coinbase_append = TRUE;
-   }
-   if ( coinbase_append )
-   {
-      unsigned char xsig[100];
-      int xsig_len = 0;
-      if ( *coinbase_sig )
-      {
-         n = (int) strlen( coinbase_sig );
-         if ( cbtx[41] + xsig_len + n <= 100 )
-         {
-            memcpy( xsig+xsig_len, coinbase_sig, n );
-            xsig_len += n;
-         }
-         else
-            applog( LOG_WARNING,
-                        "Signature does not fit in coinbase, skipping" );
-      }
-      tmp = json_object_get( val, "coinbaseaux" );
-      if ( tmp && json_is_object( tmp ) )
-      {
-         void *iter = json_object_iter( tmp );
-         while ( iter )
-         {
-            unsigned char buf[100];
-            const char *s = json_string_value( json_object_iter_value( iter ) );
-            n = s ? (int) ( strlen(s) / 2 ) : 0;
-            if ( !s || n > 100 || !hex2bin( buf, s, n ) )
-            {
-               applog(LOG_ERR, "JSON invalid coinbaseaux");
-               break;
-            }
-            if ( cbtx[41] + xsig_len + n <= 100 )
-            {
-               memcpy( xsig+xsig_len, buf, n );
-               xsig_len += n;
-            }
-            iter = json_object_iter_next( tmp, iter );
-         }
-      }
-      if ( xsig_len )
-      {
-         unsigned char *ssig_end = cbtx + 42 + cbtx[41];
-         int push_len = cbtx[41] + xsig_len < 76
-                        ? 1 : cbtx[41] + 2 + xsig_len > 100 ? 0 : 2;
-         n = xsig_len + push_len;
-         memmove( ssig_end + n, ssig_end, cbtx_size - 42 - cbtx[41] );
-         cbtx[41] += n;
-         if ( push_len == 2 )
-            *(ssig_end++) = 0x4c; /* OP_PUSHDATA1 */
-         if ( push_len )
-            *(ssig_end++) = xsig_len;
-         memcpy( ssig_end, xsig, xsig_len );
-         cbtx_size += n;
-      }
-   }
-
-   n = varint_encode( txc_vi, 1 + tx_count );
-   work->txs = (char*) malloc( 2 * ( n + cbtx_size + tx_size ) + 1 );
-   bin2hex( work->txs, txc_vi, n );
-   bin2hex( work->txs + 2*n, cbtx, cbtx_size );
-
-   /* generate merkle root */
-   merkle_tree = (uchar(*)[32]) calloc( ( (1 + tx_count + 1) & ~1 ), 32 );
-   sha256d( merkle_tree[0], cbtx, cbtx_size );
-   for ( i = 0; i < tx_count; i++ )
-   {
-      tmp = json_array_get( txa, i );
-      const char *tx_hex = json_string_value( json_object_get( tmp, "data" ) );
-      const int tx_size = tx_hex ? (int) ( strlen( tx_hex ) / 2 ) : 0;
-
-      if ( segwit )
-      {
-         const char *txid = json_string_value( json_object_get( tmp, "txid" ) );
-         if ( !txid || !hex2bin( merkle_tree[1 + i], txid, 32 ) )
-         {
-            applog(LOG_ERR, "JSON invalid transaction txid");
-            goto out;
-         }
-         memrev( merkle_tree[1 + i], 32 );
-      }
-      else
-      {
-         unsigned char *tx = (uchar*) malloc( tx_size );
-         if ( !tx_hex || !hex2bin( tx, tx_hex, tx_size ) )
-         {
-            applog( LOG_ERR, "JSON invalid transactions" );
-            free( tx );
-            goto out;
-         }
-         sha256d( merkle_tree[1 + i], tx, tx_size );
-         free( tx );
-      }
-
-      if ( !submit_coinbase )
-         strcat( work->txs, tx_hex );
-   }
-   n = 1 + tx_count;
-   while ( n > 1 )
-   {
-      if ( n % 2 )
-      {
-         memcpy( merkle_tree[n], merkle_tree[n-1], 32 );
-         ++n;
-      }
-      n /= 2;
-      for ( i = 0; i < n; i++ )
-         sha256d( merkle_tree[i], merkle_tree[2*i], 64 );
-   }
-
-   work->tx_count = tx_count;
-
-//#include <emmintrin.h> // SSE2 intrinsics
-//
-//   // Function to swap the bytes of a 128-bit integer (__m128i)
-//   inline __m128i mm128_bswap_128(__m128i x) {
-//       // Implement byte-swap for 128-bit integer
-//       x = _mm_shuffle_epi8(x, _mm_set_epi8(
-//           0, 1, 2, 3, 4, 5, 6, 7,
-//           8, 9, 10, 11, 12, 13, 14, 15));
-//       return x;
-//   }
-//
-//   // Function to cast or interpret a pointer to __m128i array and get the i-th element
-//   inline __m128i& casti_m128i(uint32_t* ptr, int i) {
-//       return reinterpret_cast<__m128i*>(ptr)[i];
-//   }
-
-//#include <emmintrin.h>
-//#include "simd-utils/simd-128.h"
-
-   /* assemble block header */
-   algo_gate.build_block_header( work, swab32( version ),
-                                 (uint32_t*) prevhash, (uint32_t*) merkle_tree,
-                                 swab32( curtime ), le32dec( &bits ),
-                                 final_sapling_hash );
-
-   if ( unlikely( !jobj_binary( val, "target", target, sizeof(target) ) ) )
-   {
-      applog( LOG_ERR, "JSON invalid target" );
-      goto out;
-   }
-
-   // reverse the bytes in target
-   casti_m128i( work->target, 0 ) = mm128_bswap_128( casti_m128i( target, 1 ) );
-   casti_m128i( work->target, 1 ) = mm128_bswap_128( casti_m128i( target, 0 ) );
-   //_mm_storeu_si128((__m128i*)work->target, mm128_bswap_128(casti_m128i(target, 1)));
-   //_mm_storeu_si128((__m128i*)work->target + 1, mm128_bswap_128(casti_m128i(target, 0)));
-
-
-   net_diff = work->targetdiff = hash_to_diff( work->target );
-
-   tmp = json_object_get( val, "workid" );
-   if ( tmp )
-   {
-      if ( !json_is_string( tmp ) )
-      {
-         applog( LOG_ERR, "JSON invalid workid" );
-         goto out;
-      }
-      work->workid = strdup( json_string_value( tmp ) );
-   }
-
-   rc = TRUE;
-out:
-   /* Long polling */
-   tmp = json_object_get( val, "longpollid" );
-   if ( want_longpoll && json_is_string( tmp ) )
-   {
-      free( lp_id );
-      lp_id = strdup( json_string_value( tmp ) );
-      if ( !have_longpoll )
-      {
-         char *lp_uri;
-         tmp = json_object_get( val, "longpolluri" );
-         lp_uri = json_is_string( tmp ) ? strdup( json_string_value( tmp ) )
-                                        : rpc_url;
-         have_longpoll = TRUE;
-         tq_push(thr_info[longpoll_thr_id].q, lp_uri);
-      }
-   }
-
-   free( merkle_tree );
-   free( cbtx );
-   return rc;
-}
-
 // returns the unit prefix and the hashrate appropriately scaled.
 void scale_hash_for_display ( double* hashrate, char* prefix )
 {
@@ -1384,7 +813,7 @@ static int share_result( int result, struct work *work,
 
    applog( LOG_INFO, "%d %s%s %s%s %s%s %s%s%s, %.3f sec (%dms)",
            my_stats.share_count, acol, ares, scol, sres, rcol, rres, bcol,
-           bres, CL_N, share_time, latency );
+           bres, use_colors ? CL_N : "", share_time, latency );
 
 /*   
    if ( unlikely( opt_debug || !result || solved ) )
@@ -1470,305 +899,18 @@ void std_be_build_stratum_request( char *req, struct work *work )
    free( xnonce2str );
 }
 
-static const char *json_getwork_req = 
-  "{\"method\": \"getwork\", \"params\": [\"%s\"], \"id\":4}\r\n";
-
-BOOL  std_le_submit_getwork_result( CURL *curl, struct work *work )
+// Send a found share to the pool (runs on the workio thread).
+static BOOL  submit_upstream_work( struct work *work )
 {
    char req[JSON_BUF_LEN];
-   json_t *val, *res, *reason;
-   char* gw_str;
-   int data_size = algo_gate.get_work_data_size();
-
-   for ( int i = 0; i < data_size / sizeof(uint32_t); i++ )
-     le32enc( &work->data[i], work->data[i] );
-   gw_str = abin2hex( (uchar*)work->data, data_size );
-   if ( unlikely( !gw_str ) )
+   stratum.sharediff = work->sharediff;
+   algo_gate.build_stratum_request( req, work, &stratum );
+   if ( unlikely( !stratum_send_line( &stratum, req ) ) )
    {
-      applog(LOG_ERR, "submit_upstream_work OOM");
+      applog( LOG_ERR, "submit_upstream_work stratum_send_line failed" );
       return FALSE;
    }
-   // build JSON-RPC request 
-   snprintf( req, JSON_BUF_LEN, json_getwork_req, gw_str );
-   free( gw_str );
-   // issue JSON-RPC request 
-   val = json_rpc_call( curl, rpc_url, rpc_userpass, req, NULL, 0 );
-   if ( unlikely(!val) )
-   {
-       applog(LOG_ERR, "submit_upstream_work json_rpc_call failed");
-       return FALSE;
-   }
-   res = json_object_get( val, "result" );
-   reason = json_object_get( val, "reject-reason" );
-   share_result( json_is_true( res ), work,
-                 reason ? json_string_value( reason ) : NULL );
-   json_decref( val );
    return TRUE;
-}
-
-BOOL  std_be_submit_getwork_result( CURL *curl, struct work *work )
-{
-   char req[JSON_BUF_LEN];
-   json_t *val, *res, *reason;
-   char* gw_str;
-   int data_size = algo_gate.get_work_data_size();
-
-   for ( int i = 0; i < data_size / sizeof(uint32_t); i++ )
-     be32enc( &work->data[i], work->data[i] );
-   gw_str = abin2hex( (uchar*)work->data, data_size );
-   if ( unlikely( !gw_str ) )
-   {
-      applog(LOG_ERR, "submit_upstream_work OOM");
-      return FALSE;
-   }
-   // build JSON-RPC request 
-   snprintf( req, JSON_BUF_LEN, json_getwork_req, gw_str );
-   free( gw_str );
-   // issue JSON-RPC request 
-   val = json_rpc_call( curl, rpc_url, rpc_userpass, req, NULL, 0 );
-   if ( unlikely(!val) )
-   {
-       applog(LOG_ERR, "submit_upstream_work json_rpc_call failed");
-       return FALSE;
-   }
-   res = json_object_get( val, "result" );
-   reason = json_object_get( val, "reject-reason" );
-   share_result( json_is_true( res ), work,
-                 reason ? json_string_value( reason ) : NULL );
-   json_decref( val );
-   return TRUE;
-}
-
-char* std_malloc_txs_request( struct work *work )
-{
-  char *req;
-  json_t *val;
-  char data_str[2 * sizeof(work->data) + 1];
-  int i;
-  // datasize is an ugly hack, it should go through the gate
-  int datasize = work->sapling ? 112 : 80;
-
-  for ( i = 0; i < ARRAY_SIZE(work->data); i++ )
-     be32enc( work->data + i, work->data[i] );
-  bin2hex( data_str, (unsigned char *)work->data, datasize );
-  if ( work->workid )
-  {
-    char *params;
-    val = json_object();
-    json_object_set_new( val, "workid", json_string( work->workid ) );
-    params = json_dumps( val, 0 );
-    json_decref( val );
-    req = (char*) malloc( 128 + 2 * datasize + strlen( work->txs )
-                            + strlen( params ) );
-    sprintf( req,
-     "{\"method\": \"submitblock\", \"params\": [\"%s%s\", %s], \"id\":4}\r\n",
-      data_str, work->txs, params );
-    free( params );
-  }
-  else
-  {
-    req = (char*) malloc( 128 + 2 * datasize + strlen( work->txs ) );
-    sprintf( req,
-         "{\"method\": \"submitblock\", \"params\": [\"%s%s\"], \"id\":4}\r\n",
-         data_str, work->txs);
-  }
-  return req;
-} 
-
-static BOOL  submit_upstream_work( CURL *curl, struct work *work )
-{
-   if ( have_stratum )
-   {
-       char req[JSON_BUF_LEN];
-       stratum.sharediff = work->sharediff;
-       algo_gate.build_stratum_request( req, work, &stratum );
-       if ( unlikely( !stratum_send_line( &stratum, req ) ) )
-       {
-          applog(LOG_ERR, "submit_upstream_work stratum_send_line failed");
-          return FALSE;
-       }
-       return TRUE;
-   }
-   else if ( work->txs )
-   {
-      char *req = NULL;
-      json_t *val, *res;
-
-      req = algo_gate.malloc_txs_request( work );
-      val = json_rpc_call( curl, rpc_url, rpc_userpass, req, NULL, 0 );
-      free( req );
-
-      if ( unlikely( !val ) )
-      {
-         applog( LOG_ERR, "submit_upstream_work json_rpc_call failed" );
-         return FALSE;
-      }
-      res = json_object_get( val, "result" );
-      if ( json_is_object( res ) )
-      {
-         char *res_str;
-         BOOL  sumres = FALSE;
-         void *iter = json_object_iter( res );
-         while ( iter )
-         {
-            if ( json_is_null( json_object_iter_value( iter ) ) )
-            {
-               sumres = TRUE;
-               break;
-            }
-            iter = json_object_iter_next( res, iter );
-         }
-         res_str = json_dumps( res, 0 );
-         share_result( sumres, work, res_str );
-         free( res_str );
-      }
-      else
-         share_result( json_is_null( res ), work, json_string_value( res ) );
-      json_decref( val );
-      return TRUE;     
-   }
-   else
-       return algo_gate.submit_getwork_result( curl, work );
-}
-
-const char *getwork_req =
-	"{\"method\": \"getwork\", \"params\": [], \"id\":0}\r\n";
-
-#define GBT_CAPABILITIES "[\"coinbasetxn\", \"coinbasevalue\", \"longpoll\", \"workid\"]"
-
-#define GBT_RULES "[\"segwit\"]"
-static const char *gbt_req =
-   "{\"method\": \"getblocktemplate\", \"params\": [{\"capabilities\": "
-   GBT_CAPABILITIES ", \"rules\": " GBT_RULES "}], \"id\":0}\r\n";
-const char *gbt_lp_req =
-   "{\"method\": \"getblocktemplate\", \"params\": [{\"capabilities\": "
-   GBT_CAPABILITIES ", \"rules\": " GBT_RULES ", \"longpollid\": \"%s\"}], \"id\":0}\r\n";
-
-static BOOL  get_upstream_work( CURL *curl, struct work *work )
-{
-   json_t *val;
-   int err;
-   BOOL  rc;
-   struct timeval tv_start, tv_end, diff;
-
-start:
-   gettimeofday( &tv_start, NULL );
-
-   val = json_rpc_call( curl, rpc_url, rpc_userpass,
-		           have_gbt ? gbt_req : getwork_req, &err,
-                           have_gbt ? JSON_RPC_QUIET_404 : 0);
- 
-   gettimeofday( &tv_end, NULL );
-
-   if ( have_stratum )
-   {
-      if ( val )
-         json_decref(val);
-
-      return TRUE;
-   }
-
-   if ( !have_gbt && !allow_getwork )
-   {
-      applog( LOG_ERR, "No usable protocol" );
-      if ( val )
-         json_decref( val );
-      ma_rpc_failed();
-      return FALSE;
-   }
-
-   if ( have_gbt && allow_getwork && !val && err == CURLE_OK )
-   {
-      applog( LOG_NOTICE, "getblocktemplate failed, falling back to getwork" );
-      have_gbt = FALSE;
-      goto start;
-   }
-
-   if ( !val )
-   {
-      ma_rpc_failed();
-      return FALSE;
-   }
-
-   if ( have_gbt )
-   {
-      rc = gbt_work_decode( json_object_get( val, "result" ), work );
-      if ( !have_gbt )
-      {
-         json_decref( val );
-         goto start;
-      }
-   } 
-   else
-      rc = work_decode( json_object_get( val, "result" ), work );
-
-   if ( rc ) 
-   {
-      json_decref( val );
-
-      get_mininginfo( curl, work );
-      report_summary_log( FALSE );
-      
-      if ( opt_protocol | opt_debug )
-      {
-         timeval_subtract( &diff, &tv_end, &tv_start );
-         applog( LOG_INFO, "%s new work received in %.2f ms",
-              ( have_gbt ? "GBT" : "GetWork" ),
-              ( 1000.0 * diff.tv_sec ) + ( 0.001 * diff.tv_usec ) );
-      }
-
-      if ( work->height > last_block_height )
-      {
-         last_block_height = work->height;
-         last_targetdiff = net_diff;
-
-         applog( LOG_BLUE, "New Block %d, Tx %d, Net Diff %.5g, Ntime %08x",
-                                work->height, work->tx_count, net_diff,
-                                work->data[ algo_gate.ntime_index ] );
-      }
-      else if ( memcmp( &work->data[1], &g_work.data[1], 32 ) )
-         applog( LOG_BLUE, "New Work: Block %d, Tx %d, Net Diff %.5g, Ntime %08x",
-                                work->height, work->tx_count, net_diff,
-                                work->data[ algo_gate.ntime_index ] );
-       
-      if ( !opt_quiet )
-      {
-         double miner_hr = 0.;
-         double net_hr = net_hashrate;
-         double nd = net_diff * exp32;
-         char net_hr_units[4] = {0};
-         char miner_hr_units[4] = {0};
-         char net_ttf[32];
-         char miner_ttf[32];
-
-         pthread_mutex_lock( &stats_lock );
-
-         for ( int i = 0; i < opt_n_threads; i++ )
-             miner_hr += thr_hashrates[i];
-         global_hashrate = miner_hr;
-
-         pthread_mutex_unlock( &stats_lock );
-
-         if ( net_hr > 0. )
-            sprintf_et( net_ttf, nd / net_hr );
-         else
-            sprintf( net_ttf, "NA" );
-         if ( miner_hr > 0. )
-            sprintf_et( miner_ttf, nd / miner_hr );
-         else
-            sprintf( miner_ttf, "NA" );
-
-         scale_hash_for_display ( &miner_hr, miner_hr_units );
-         scale_hash_for_display ( &net_hr, net_hr_units );
-         applog2( LOG_INFO,
-                  "Miner TTF @ %.2f %sh/s %s, Net TTF @ %.2f %sh/s %s",
-                  miner_hr, miner_hr_units, miner_ttf, net_hr,
-                  net_hr_units, net_ttf );
-      }
-   }  // rc
-
-   if ( rc ) ma_rpc_ok(); else ma_rpc_failed();
-   return rc;
 }
 
 static void workio_cmd_free(struct workio_cmd *wc)
@@ -1789,44 +931,12 @@ static void workio_cmd_free(struct workio_cmd *wc)
 	free(wc);
 }
 
-static BOOL  workio_get_work( struct workio_cmd *wc, CURL *curl )
-{
-   struct work *work_heap;
-   int failures = 0;
-
-   work_heap = calloc( 1, sizeof(struct work) );
-   if ( !work_heap )  return FALSE;
-
-   /* obtain new work from bitcoin via JSON-RPC */
-   while ( !get_upstream_work( curl, work_heap ) )
-   {
-      if ( unlikely( ( opt_retries >= 0 ) && ( ++failures > opt_retries ) ) )
-      {
-         applog( LOG_ERR, "json_rpc_call failed, terminating workio thread" );
-         free( work_heap );
-         return FALSE;
-      }
-
-      /* pause, then restart work-request loop */
-      applog( LOG_ERR, "json_rpc_call failed, retry after %d seconds",
-              opt_fail_pause );
-      sleep( opt_fail_pause );
-   }
-
-   /* send work to requesting thread */
-   if ( !tq_push(wc->thr->q, work_heap ) )
-      free( work_heap );
-
-   return TRUE;
-}
-
-
-static BOOL  workio_submit_work(struct workio_cmd *wc, CURL *curl)
+static BOOL  workio_submit_work(struct workio_cmd *wc)
 {
    int failures = 0;
 
    /* submit solution to bitcoin via JSON-RPC */
-   while (!submit_upstream_work(curl, wc->u.work))
+   while (!submit_upstream_work(wc->u.work))
    {
 	if (unlikely((opt_retries >= 0) && (++failures > opt_retries)))
         {
@@ -1844,15 +954,7 @@ static BOOL  workio_submit_work(struct workio_cmd *wc, CURL *curl)
 static void *workio_thread(void *userdata)
 {
 	struct thr_info *mythr = (struct thr_info *) userdata;
-	CURL *curl;
 	BOOL  ok = TRUE;
-
-	curl = curl_easy_init();
-	if (unlikely( !curl ) )
-   {
-		applog(LOG_ERR, "CURL initialization failed");
-		return NULL;
-	}
 
    while ( likely(ok) )
    {
@@ -1869,11 +971,8 @@ static void *workio_thread(void *userdata)
 		/* process workio_cmd */
 		switch (wc->cmd)
       {
-		   case WC_GET_WORK:
-			   ok = workio_get_work(wc, curl);
-			   break;
 		   case WC_SUBMIT_WORK:
-			   ok = workio_submit_work(wc, curl);
+			   ok = workio_submit_work(wc);
 			   break;
 
 		   default:		/* should never happen */
@@ -1884,49 +983,7 @@ static void *workio_thread(void *userdata)
 	}
 
    tq_freeze(mythr->q);
-	curl_easy_cleanup(curl);
 	return NULL;
-}
-
-static BOOL  get_work(struct thr_info *thr, struct work *work)
-{
-	struct workio_cmd *wc;
-   struct work *work_heap;
-
-	if unlikely( opt_benchmark )
-   {
-		uint32_t ts = (uint32_t) time(NULL);
-
-      // why 74? std cmp_size is 76, std data is 128
-		for ( int n = 0; n < 74; n++ ) ( (char*)work->data )[n] = n;
-
-      work->data[algo_gate.ntime_index] = swab32(ts);  // ntime
-  
-      // this overwrites much of the for loop init
-      memset( work->data + algo_gate.nonce_index, 0x00, 52);  // nonce..nonce+52
-		work->data[20] = 0x80000000; 
-		work->data[31] = 0x00000280;
-		return TRUE;
-	}
-	/* fill out work request message */
-	wc = (struct workio_cmd *) calloc(1, sizeof(*wc));
-	if (!wc)
-		return FALSE;
-	wc->cmd = WC_GET_WORK;
-	wc->thr = thr;
-	/* send work request to workio thread */
-	if (!tq_push(thr_info[work_thr_id].q, wc))
-   {
-		workio_cmd_free(wc);
-		return FALSE;
-	}
-	/* wait for response, a unit of work */
-	work_heap = (struct work*) tq_pop(thr->q, NULL);
-	if ( !work_heap ) return FALSE;
-   /* copy returned work into storage provided by caller */
-	memcpy( work, work_heap, sizeof(*work) );
-	free( work_heap );
-	return TRUE;
 }
 
 static BOOL  submit_work( struct thr_info *thr, const struct work *work_in )
@@ -2407,26 +1464,6 @@ static void *miner_thread( void *userdata )
                 }
              }
           }
-          else if ( !opt_benchmark ) // GBT or getwork
-          {
-             pthread_rwlock_wrlock( &g_work_lock );
-
-             if ( ( ( time(NULL) - g_work_time ) >= opt_scantime )
-               || ( *nonceptr >= end_nonce ) )
-             {
-                if ( unlikely( !get_work( mythr, &g_work ) ) )
-                {
-                   pthread_rwlock_unlock( &g_work_lock );
-		             applog( LOG_ERR, "work retrieval failed, exiting miner thread %d", thr_id );
-		             goto out;
-	             }
-                g_work_time = time(NULL);
-                restart_threads();
-             }
-
-             pthread_rwlock_unlock( &g_work_lock );
-          }
-
           pthread_rwlock_rdlock( &g_work_lock );
 
           algo_gate.get_new_work( &work, &g_work, thr_id, &end_nonce );
@@ -2610,158 +1647,6 @@ void restart_threads(void)
       applog( LOG_INFO, "Threads restarted for new work."); 
 }
 
-json_t *std_longpoll_rpc_call( CURL *curl, int *err, char* lp_url )
-{
-   json_t *val;
-   char *req = NULL;
-   if (have_gbt)
-   {
-       req = (char*) malloc( strlen(gbt_lp_req) + strlen(lp_id) + 1 );
-       sprintf( req, gbt_lp_req, lp_id );
-   }
-   val = json_rpc_call( curl, rpc_url, rpc_userpass, getwork_req, err,
-                        JSON_RPC_LONGPOLL );
-   val = json_rpc_call( curl, lp_url, rpc_userpass, req ? req : getwork_req,
-                        err, JSON_RPC_LONGPOLL);
-   free(req);
-   return val;
-}
-
-static void *longpoll_thread(void *userdata)
-{
-   struct thr_info *mythr = (struct thr_info*) userdata;
-   CURL *curl = NULL;
-   char *copy_start, *hdr_path = NULL, *lp_url = NULL;
-   BOOL  need_slash = FALSE;
-
-   curl = curl_easy_init();
-   if (unlikely(!curl))
-   {
-	applog(LOG_ERR, "CURL init failed");
-	goto out;
-   }
-
-start:
-   hdr_path = (char*) tq_pop(mythr->q, NULL);
-   if (!hdr_path)
- 	goto out;
-
-   /* full URL */
-   if (strstr(hdr_path, "://"))
-   {
-	lp_url = hdr_path;
-	hdr_path = NULL;
-   }
-   else
-   /* absolute path, on current server */
-   {
-	copy_start = (*hdr_path == '/') ? (hdr_path + 1) : hdr_path;
-	if (rpc_url[strlen(rpc_url) - 1] != '/')
-		need_slash = TRUE;
-
-	lp_url = (char*) malloc(strlen(rpc_url) + strlen(copy_start) + 2);
-	if (!lp_url)
-		goto out;
-
-	sprintf(lp_url, "%s%s%s", rpc_url, need_slash ? "/" : "", copy_start);
-   }
-
-   if (!opt_quiet)
-	applog(LOG_BLUE, "Long-polling on %s", lp_url);
-
-   while (1)
-   {
-      int err;
-      json_t *val;
-      val = (json_t*)algo_gate.longpoll_rpc_call( curl, &err, lp_url );
-
-      if (have_stratum)
-      {
-         if (val)
-             json_decref(val);
-	      goto out;
-      }
-      if (likely( val ))
-      {
-      BOOL  rc;
-      char *start_job_id;
-      double start_diff = 0.0;
-      json_t *res, *soval;
-	   res = json_object_get(val, "result");
-      soval = json_object_get(res, "submitold");
-      submit_old = soval ? json_is_true(soval) : FALSE;
-
-      pthread_rwlock_wrlock( &g_work_lock );
-
-// This code has been here for a long time even though job_id isn't used.
-// This needs to be changed eventually to test the block height properly
-// using g_work.block_height .     
-      start_job_id = g_work.job_id ? strdup(g_work.job_id) : NULL;
-	   if (have_gbt)
-	      rc = gbt_work_decode(res, &g_work);
-	   else
-	      rc = work_decode(res, &g_work);
-	   if (rc)
-      {
-// purge job id from solo mining
-        BOOL  newblock = g_work.job_id && strcmp(start_job_id, g_work.job_id);
-	     newblock |= (start_diff != net_diff); // the best is the height but... longpoll...
-        if (newblock)
-        {
-          start_diff = net_diff;
-	       if (!opt_quiet)
-          {
-	         char netinfo[64] = { 0 };
-	         if ( net_diff > 0. )
-            {
-	 	         sprintf(netinfo, ", diff %.3f", net_diff);
-	         }
-	         sprintf( &netinfo[strlen(netinfo)], ", target %.3f",
-                     g_work.targetdiff );
-            applog(LOG_BLUE, "%s detected new block%s", short_url, netinfo);
-	       }
-	       time(&g_work_time);
-	       restart_threads();
-	     }
-      }
-      free(start_job_id);
-
-      pthread_rwlock_unlock( &g_work_lock );
-
-      json_decref(val);
-    }
-    else   // !val
-    {
-       pthread_rwlock_wrlock( &g_work_lock );
-       g_work_time -= LP_SCANTIME;
-       pthread_rwlock_unlock( &g_work_lock );
-	    if (err == CURLE_OPERATION_TIMEDOUT)
-       {
-	       restart_threads();
-	    }
-       else
-       {
-          have_longpoll = FALSE;
-   	    restart_threads();
-	       free(hdr_path);
-	       free(lp_url);
-	       lp_url = NULL;
-	       sleep(opt_fail_pause);
-	       goto start;
-	    }
-    }
-  }
-
-out:
-	free(hdr_path);
-	free(lp_url);
-	tq_freeze(mythr->q);
-	if (curl)
-		curl_easy_cleanup(curl);
-
-	return NULL;
-}
-
 static BOOL  stratum_handle_response( char *buf )
 {
 	json_t *val, *id_val, *res_val, *err_val;
@@ -2897,7 +1782,7 @@ static void *stratum_thread(void *userdata )
           if ( s_get_ptr != s_put_ptr ) s_get_ptr = s_put_ptr = 0;
       }
 
-      while ( !stratum.curl )
+      while ( !stratum.conn )
       {
          stratum_down = TRUE;
          restart_threads();
@@ -3296,7 +2181,6 @@ void show_version_and_exit(void)
 #endif
                 "\n\n");
 
-        printf("%s\n", curl_version());
 #ifdef JANSSON_VERSION
         printf("jansson/%s ", JANSSON_VERSION);
 #endif
@@ -3401,10 +2285,7 @@ void parse_arg(int key, char *arg )
 		json_error_t err;
 		json_t *config;
                 
-		if (arg && strstr(arg, "://"))
-			config = json_load_url(arg, &err);
-      else
-			config = JSON_LOADF(arg, &err);
+		config = JSON_LOADF(arg, &err);   // local file only
 		if (!json_is_object(config))
       {
 			if (err.line < 0)
@@ -3584,21 +2465,8 @@ void parse_arg(int key, char *arg )
 		rpc_pass = strdup(++p);
 		strhide(p);
 		break;
-	case 'x':  // proxy
-		if ( !strncasecmp( arg, "socks4://", 9 ) )
-			opt_proxy_type = CURLPROXY_SOCKS4;
-		else if ( !strncasecmp( arg, "socks5://", 9 ) )
-			opt_proxy_type = CURLPROXY_SOCKS5;
-#if LIBCURL_VERSION_NUM >= 0x071200
-		else if ( !strncasecmp( arg, "socks4a://", 10 ) )
-			opt_proxy_type = CURLPROXY_SOCKS4A;
-		else if ( !strncasecmp( arg, "socks5h://", 10 ) )
-			opt_proxy_type = CURLPROXY_SOCKS5_HOSTNAME;
-#endif
-		else
-			opt_proxy_type = CURLPROXY_HTTP;
-		free(opt_proxy);
-		opt_proxy = strdup(arg);
+	case 'x':  // proxy (no longer supported; accepted for old configs)
+		applog( LOG_WARNING, "--proxy is not supported and is ignored" );
 		break;
 	case 1001:  // cert
 		free(opt_cert);
@@ -4679,12 +3547,19 @@ int main(int argc, char *argv[])
 		// one that watches stdin for 'Q' (quit) and 'L' (toggle debug),
 		// one that refreshes the header at 1 Hz so Up/Hash/counters
 		// stay live.
+		// Only on a real console: when stdout is a pipe or file (a GUI
+		// wrapper, HiveOS, "> miner.log") the screen painting would be
+		// lost, so plain log lines go to stdout/stderr instead.
 		pthread_t kbd_thr, hdr_thr;
-		tui_init();
-		pthread_create(&kbd_thr, NULL, keyboard_watcher_thread, NULL);
-		pthread_detach(kbd_thr);
-		pthread_create(&hdr_thr, NULL, tui_header_thread, NULL);
-		pthread_detach(hdr_thr);
+		DWORD con_mode;
+		if (GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &con_mode)) {
+			tui_init();
+			pthread_create(&kbd_thr, NULL, keyboard_watcher_thread, NULL);
+			pthread_detach(kbd_thr);
+			pthread_create(&hdr_thr, NULL, tui_header_thread, NULL);
+			pthread_detach(hdr_thr);
+		} else
+			use_colors = FALSE;   // no ANSI escapes in log files and pipes
 	}
 #else
 	show_credits();
@@ -4885,16 +3760,9 @@ int main(int argc, char *argv[])
 	pthread_mutex_init( &stratum.sock_lock, NULL );
 	pthread_mutex_init( &stratum.work_lock, NULL );
 
-   flags = CURL_GLOBAL_ALL;
-   if ( !opt_benchmark )
-     if ( strncasecmp( rpc_url, "https:", 6 )
-       && strncasecmp( rpc_url, "stratum+ssl://", 14 )
-       && strncasecmp( rpc_url, "stratum+tcps://", 15 ) )
-         flags &= ~CURL_GLOBAL_SSL;
-
-   if ( curl_global_init( flags ) )
+   if ( net_init() )
    {
-		applog(LOG_ERR, "CURL initialization failed");
+		applog(LOG_ERR, "Winsock initialization failed");
 		return 1;
 	}
 
@@ -5014,27 +3882,6 @@ int main(int argc, char *argv[])
    {
 		applog(LOG_ERR, "work thread create failed");
 		return 1;
-	}
-
-	/* ESET-NOD32 Detects these 2 thread_create... */
-	if (want_longpoll && !have_stratum)
-   {
-      if ( opt_debug )
-         applog(LOG_INFO,"Creating long poll thread");
-
-      /* init longpoll thread info */
-		longpoll_thr_id = opt_n_threads + 1;
-		thr = &thr_info[longpoll_thr_id];
-		thr->id = longpoll_thr_id;
-		thr->q = tq_new();
-		if (!thr->q)
-			return 1;
-		/* start longpoll thread */
-		err = thread_create(thr, longpoll_thread);
-		if (err) {
-			applog(LOG_ERR, "Long poll thread create failed");
-			return 1;
-		}
 	}
 
    if ( have_stratum )

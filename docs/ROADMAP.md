@@ -45,14 +45,20 @@ runs.
 
 ## Phase 3: small core
 
-- [ ] Replace libcurl and the getwork/GBT leftovers with a small stratum v1
-      client: Winsock, line-buffered JSON, TLS through Schannel. This lets us
-      drop OpenSSL and libcurl.
+- [x] Replace libcurl with net.c: Winsock for TCP, Schannel for
+      stratum+ssl:// (TLS 1.2, pool certificates not verified, as in other
+      miners). OpenSSL and libcurl are gone, along with all getwork/GBT/
+      longpoll/getmininginfo code and remote (http) config files. Tested
+      against a mock pool that verifies every share: plain TCP, TLS, and a
+      pool restart. The exe went from 18.8 MB to 13.2 MB.
+- [x] The full-screen console UI only starts on a real console. When output
+      is piped or redirected (GUI wrapper, HiveOS, `> log`), plain uncoloured
+      log lines go to stdout.
 - [ ] Pool failover list with exponential backoff, `mining.extranonce.subscribe`
       and `client.reconnect`.
-- [ ] Remove the CPU hashing paths that are only for mining (SSE2/AVX
-      multi-way code). Keep the scalar CPU hash, which every GPU nonce is
-      verified against.
+- [x] Remove the multi-way CPU hashing for sha256d and scrypt (about 4,800
+      lines). `--no-gpu` now uses the scalar reference hashes, the same code
+      that checks every GPU share.
 - [x] Per-GPU temperature, power, fan and SM clock through NVML, loaded at
       runtime from System32 and matched to CUDA devices by PCI bus id. Shown
       in the 60 s log line and the API.

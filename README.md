@@ -23,8 +23,7 @@ This fork has been ported to build with **MSVC on Windows x64** via **CMake + VS
 | Tool | Install |
 |---|---|
 | **Visual Studio 2022+ Build Tools** (with C++ workload) | `winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` |
-| **vcpkg** (for OpenSSL) | `git clone https://github.com/microsoft/vcpkg C:\vcpkg && C:\vcpkg\bootstrap-vcpkg.bat` |
-| **OpenSSL static libs** | `C:\vcpkg\vcpkg install openssl:x64-windows-static` |
+| **CUDA Toolkit 12.x** (12.8+ for RTX 50; not 13.x, which drops GTX 900/10) | https://developer.nvidia.com/cuda-toolkit-archive |
 | **VSCode** + **CMake Tools** + **C/C++** extensions | (VSCode will prompt via `.vscode/extensions.json`) |
 
 CMake, Ninja, and MSVC are all included with the VS Build Tools C++ workload.
@@ -45,7 +44,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-The resulting `build/dgbminergpu.exe` is a self-contained ~19 MB executable (all GPU generations included) (statically links libcurl, jansson, OpenSSL, pthread).
+The resulting `build/dgbminergpu.exe` is a self-contained ~13 MB executable with every GPU generation included. Networking uses Windows' own Winsock and TLS (Schannel), so there is no libcurl or OpenSSL dependency.
 
 ---
 

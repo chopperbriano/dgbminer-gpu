@@ -35,7 +35,6 @@
 
 #include <pthread.h>
 #include <jansson.h>
-#include <curl/curl.h>
 
 #ifdef STDC_HEADERS
 # include <stdlib.h>
@@ -240,7 +239,6 @@ static inline void le16enc(void *pp, uint16_t x)
 #define JSON_LOADF(path, err_ptr) json_load_file(path, err_ptr)
 #endif
 
-json_t* json_load_url(char* cfg_url, json_error_t *err);
 
 void sha256_init(uint32_t *state);
 void sha256_transform(uint32_t *state, const uint32_t *block, int swap);
@@ -415,8 +413,6 @@ extern volatile int tui_log_hooked;
 void tui_log_write(const char *line);  /* provided by cpu-miner.c */
 
 void   restart_threads(void);
-extern json_t *json_rpc_call( CURL *curl, const char *url, const char *userpass,
-                	const char *rpc_req, int *curl_err, int flags );
 extern void cbin2hex(char *out, const char *in, size_t len);
 void   bin2hex( char *s, const unsigned char *p, size_t len );
 char  *abin2hex( const unsigned char *p, size_t len );
@@ -539,10 +535,7 @@ __declspec(align(64)) struct stratum_job
 __declspec(align(64)) struct stratum_ctx {
 	char *url;
 
-	CURL *curl;
-	char *curl_url;
-	char curl_err_str[CURL_ERROR_SIZE];
-	curl_socket_t sock;
+	struct net_conn *conn;   // NULL when disconnected (net.c)
 	size_t sockbuf_size;
 	char *sockbuf;
 	pthread_mutex_t sock_lock;
