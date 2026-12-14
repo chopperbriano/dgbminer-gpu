@@ -4,14 +4,17 @@ cmake_minimum_required(VERSION 3.20)
 # CUDA support (optional). Enable with -DWITH_CUDA=ON (default).
 # Requires NVIDIA CUDA Toolkit 11.x or 12.x and a matching MSVC host compiler.
 # Set CUDA_ARCHS to a semicolon-separated list of compute capabilities.
-# Defaults cover Maxwell (sm_50) through Blackwell GeForce (sm_120), plus a
-# compute_120 PTX layer (120-virtual) so still-newer cards run via driver JIT.
+# Defaults cover Turing (sm_75) through Blackwell GeForce (sm_120), including
+# the A100/H100 datacenter parts (sm_80/sm_90), plus a compute_120 PTX layer
+# (120-virtual) so still-newer cards run via driver JIT. Pre-Turing cards
+# (Maxwell/Pascal/Volta) are dropped: CUDA 13 no longer supports them, and
+# each one adds a full copy of every kernel to the exe. Add 61 back for GTX 10xx.
 # sm_120 requires the CUDA 12.8+ toolkit (see _configure.bat, which pins 12.9).
 # Note: CUDA 12.x cannot target Kepler (sm_3x); that needs the 11.x toolkit.
 # Datacenter Blackwell (sm_100) is not included here — add 100 if needed.
 # ---------------------------------------------------------------------------
 option(WITH_CUDA "Build with NVIDIA CUDA GPU support" ON)
-set(CUDA_ARCHS "50;52;60;61;70;75;80;86;89;90;120;120-virtual" CACHE STRING "CUDA compute capabilities to target")
+set(CUDA_ARCHS "75;80;86;89;90;120;120-virtual" CACHE STRING "CUDA compute capabilities to target")
 
 if(WITH_CUDA)
     project(dgbminergpu_windows LANGUAGES C CXX CUDA)
@@ -126,6 +129,7 @@ set(DGB_CUDA_SOURCES
     gpu/skein/cuda_skein512.cu
     gpu/skein/cuda_skeincoin.cu
     gpu/skein/skein_gpu.cu
+    gpu/skein/fast/sf_skein.cu
     gpu/sha256/sha256d_gpu.cu
     gpu/scrypt/scrypt_gpu.cu
     gpu/qubit/qubit_luffa512.cu
@@ -134,6 +138,9 @@ set(DGB_CUDA_SOURCES
     gpu/qubit/cuda_x11_simd512.cu
     gpu/qubit/cuda_x11_echo.cu
     gpu/qubit/qubit_gpu.cu
+    gpu/qubit/fast/qf_luffa512_80.cu
+    gpu/qubit/fast/qf_cubehash_shavite512.cu
+    gpu/qubit/fast/qf_simd_echo512.cu
     gpu/odo/odocrypt_gpu.cu
     gpu/odo/odocrypt_build.cpp
 )
@@ -154,6 +161,7 @@ if(WITH_CUDA)
     # Silence noisy nvcc warnings and enable fast math in Release.
     target_compile_options(dgbminergpu PRIVATE
         $<$<COMPILE_LANGUAGE:CUDA>:--use_fast_math>
+        $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<VERSION_GREATER_EQUAL:${CMAKE_CUDA_COMPILER_VERSION},12.8>>:--compress-mode=size>
         $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/wd4005,/wd4018,/wd4244,/wd4267>
         $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CONFIG:Release>>:-O3>
         $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CONFIG:Release>>:-Xptxas=-O3>
