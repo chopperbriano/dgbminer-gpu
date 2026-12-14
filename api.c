@@ -273,6 +273,8 @@ static char *gethelp(char *params)
 
 extern pthread_mutex_t stats_lock;
 extern struct stratum_ctx stratum;
+extern int pool_index(void);
+extern int pool_total(void);
 
 // Append s as a JSON string literal (quoted and escaped).
 static char *json_str(char *p, const char *end, const char *s)
@@ -312,8 +314,8 @@ static void json_summary(char *out, size_t outlen)
 	JAPPEND(",\"uptime\":%.0f,\"hashrate\":%.2f,", difftime(now, startup), total);
 	JAPPEND("\"pool\":{\"url\":");
 	p = json_str(p, end, short_url ? short_url : "");
-	JAPPEND(",\"connected\":%s,\"difficulty\":%.6g},",
-	        stratum.conn ? "true" : "false", stratum_diff);
+	JAPPEND(",\"connected\":%s,\"difficulty\":%.6g,\"index\":%d,\"count\":%d},",
+	        stratum.conn ? "true" : "false", stratum_diff, pool_index(), pool_total());
 	JAPPEND("\"shares\":{\"accepted\":%u,\"rejected\":%u,\"blocks\":%u},",
 	        accepted_share_count, rejected_share_count, solved_block_count);
 	JAPPEND("\"gpus\":[");

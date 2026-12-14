@@ -61,6 +61,15 @@ DigiByte node (getblocktemplate / getwork) is not supported.
 .\dgbminergpu.exe skein dgb1qYOURADDRESS.rig1 stratum+ssl://pool.example.com:4433 -d 0,2
 ```
 
+**Backup pools:** list more pools after the first, separated by commas, or
+add `--pool URL` for each. After 3 failed connects in a row the miner moves to
+the next pool. While it's on a backup it checks the first pool every 2 minutes
+and goes back as soon as that pool answers.
+
+```powershell
+.\dgbminergpu.exe odo dgb1qYOURADDRESS main.pool.com:3333,backup.pool.com:3333
+```
+
 `ALGO` is one of `odo`, `qubit`, `skein`, `scrypt`, `sha256d`. `POOL` is
 `host:port` (plain stratum) or a `stratum+tcp://` / `stratum+ssl://` URL;
 `--pool URL` also works. The password defaults to `x` (override with `-p` if

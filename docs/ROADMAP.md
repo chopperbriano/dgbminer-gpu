@@ -54,8 +54,12 @@ runs.
 - [x] The full-screen console UI only starts on a real console. When output
       is piped or redirected (GUI wrapper, HiveOS, `> log`), plain uncoloured
       log lines go to stdout.
-- [ ] Pool failover list with exponential backoff, `mining.extranonce.subscribe`
-      and `client.reconnect`.
+- [x] Backup pools: `POOL` takes `a,b,c` and `--pool` can repeat (up to 8).
+      After 3 failed connects in a row the miner moves to the next pool. On a
+      backup, a probe thread checks the primary every 2 minutes and switches
+      back when it answers. The old session id is never sent to another
+      pool. The API reports the pool index and count. Tested with mock
+      pools: fail over, mine on the backup, return to the primary.
 - [x] Remove the multi-way CPU hashing for sha256d and scrypt (about 4,800
       lines). `--no-gpu` now uses the scalar reference hashes, the same code
       that checks every GPU share.

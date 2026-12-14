@@ -1698,6 +1698,76 @@ void std_build_extraheader( struct work* g_work, struct stratum_ctx* sctx )
 //   handle message
 
 
+// ---------------------------------------------------------------------------
+// Pool list: the first pool is the primary, the rest are backups, all mined
+// with the same user/password. After POOL_FAILS_TO_SWITCH failed connects in
+// a row the miner moves to the next pool; while on a backup, a probe thread
+// checks the primary every POOL_PROBE_SECS and switches back once it answers.
+// ---------------------------------------------------------------------------
+#define MAX_POOLS            8
+#define POOL_FAILS_TO_SWITCH 3
+#define POOL_PROBE_SECS      120
+static char *pool_urls[MAX_POOLS];
+static int   pool_count = 0;
+static volatile int pool_cur = 0;
+static volatile BOOL pool_primary_back = FALSE;
+static volatile BOOL pool_probe_running = FALSE;
+// Set while parsing the positional POOL argument: it is always the primary,
+// even though getopt hands us the --pool options first.
+static int pool_add_as_primary = 0;
+static int pool_positional_seen = 0;
+
+static void pool_add( const char *url )
+{
+   for ( int i = 0; i < pool_count; i++ )
+      if ( !strcmp( pool_urls[i], url ) ) return;
+   if ( pool_count >= MAX_POOLS )
+   {
+      fprintf( stderr, "At most %d pools are supported\n", MAX_POOLS );
+      exit( 1 );
+   }
+   if ( pool_add_as_primary )
+   {
+      // Positional pools go first, in the order given, ahead of --pool ones.
+      const int at = pool_positional_seen++;
+      memmove( &pool_urls[at + 1], &pool_urls[at],
+               ( pool_count - at ) * sizeof(pool_urls[0]) );
+      pool_urls[at] = strdup( url );
+      pool_count++;
+   }
+   else
+      pool_urls[ pool_count++ ] = strdup( url );
+}
+
+// Make pool i the active one (rpc_url / short_url, which the stratum thread
+// and the API read). The old string is deliberately not freed: the API
+// thread may be reading it, and a pool switch is rare.
+static void pool_select( int i )
+{
+   rpc_url = strdup( pool_urls[i] );
+   short_url = strstr( rpc_url, "://" ) ? strstr( rpc_url, "://" ) + 3 : rpc_url;
+   pool_cur = i;
+}
+
+int pool_index( void ) { return pool_cur; }
+int pool_total( void ) { return pool_count; }
+
+static void *pool_probe_thread( void *arg )
+{
+   (void)arg;
+   // DGB_POOL_PROBE_SECS shortens the interval for tests.
+   const char *env = getenv( "DGB_POOL_PROBE_SECS" );
+   const int secs = ( env && atoi( env ) > 0 ) ? atoi( env ) : POOL_PROBE_SECS;
+   while ( pool_cur != 0 && !pool_primary_back )
+   {
+      sleep( secs );
+      if ( pool_cur != 0 && stratum_probe( pool_urls[0] ) )
+         pool_primary_back = TRUE;
+   }
+   pool_probe_running = FALSE;
+   return NULL;
+}
+
 static void *stratum_thread(void *userdata )
 {
    struct thr_info *mythr = (struct thr_info *) userdata;
@@ -1723,6 +1793,8 @@ static void *stratum_thread(void *userdata )
           {
 	          free( stratum.url );
 	          stratum.url = strdup( rpc_url );
+	          free( stratum.session_id );   // never resume a session on another pool
+	          stratum.session_id = NULL;
 	          applog(LOG_BLUE, "Connection changed to %s", short_url);
           }
           else 
@@ -1744,11 +1816,33 @@ static void *stratum_thread(void *userdata )
               || !stratum_authorize( &stratum, rpc_user, rpc_pass ) )
          {
             stratum_disconnect( &stratum );
-            if (opt_retries >= 0 && ++failures > opt_retries)
+            failures++;
+            if (opt_retries >= 0 && failures > opt_retries)
             {
                applog(LOG_ERR, "...terminating workio thread");
                tq_push(thr_info[work_thr_id].q, NULL);
                goto out;
+            }
+            if ( pool_count > 1 && failures % POOL_FAILS_TO_SWITCH == 0 )
+            {
+               pool_select( ( pool_cur + 1 ) % pool_count );
+               free( stratum.url );
+               stratum.url = strdup( rpc_url );
+               free( stratum.session_id );
+               stratum.session_id = NULL;
+               applog( LOG_WARNING, "Pool unreachable, switching to %s (pool %d of %d)",
+                       short_url, pool_cur + 1, pool_count );
+               if ( pool_cur != 0 && !pool_probe_running )
+               {
+                  pthread_t pt;
+                  pool_primary_back = FALSE;
+                  pool_probe_running = TRUE;
+                  if ( pthread_create( &pt, NULL, pool_probe_thread, NULL ) == 0 )
+                     pthread_detach( pt );
+                  else
+                     pool_probe_running = FALSE;
+               }
+               continue;   // try the new pool right away
             }
             if (!opt_benchmark)
                 applog(LOG_ERR, "...retry after %d seconds", opt_fail_pause);
@@ -1761,6 +1855,16 @@ static void *stratum_thread(void *userdata )
             if ( stratum.new_job )   // prime first job
                stratum_gen_work( &stratum, &g_work );
          }
+      }
+
+      // Back to the primary pool once the probe thread can reach it.
+      if ( unlikely( pool_primary_back ) && pool_cur != 0 )
+      {
+         pool_primary_back = FALSE;
+         pool_select( 0 );
+         applog( LOG_NOTICE, "Primary pool is reachable again, switching back to %s", short_url );
+         stratum_need_reset = TRUE;
+         continue;
       }
 
       // Wait for new message from server
@@ -2333,6 +2437,15 @@ void parse_arg(int key, char *arg )
 	case 'o':  // url
    {
 		char *ap, *hp;
+		if ( strchr( arg, ',' ) )   // "primary,backup1,backup2"
+		{
+			char *list = strdup( arg ), *tok, *save = NULL;
+			for ( tok = strtok_s( list, ",", &save ); tok;
+			      tok = strtok_s( NULL, ",", &save ) )
+				if ( *tok ) parse_arg( 'o', tok );
+			free( list );
+			break;
+		}
 		ap = strstr( arg, "://" );
 		ap = ap ? ap + 3 : arg;
 		hp = strrchr( arg, '@' );
@@ -2393,6 +2506,8 @@ void parse_arg(int key, char *arg )
 			short_url = &rpc_url[ sizeof("stratum+tcp://") - 1 ];
 		}
 		have_stratum = !opt_benchmark && !strncasecmp( rpc_url, "stratum", 7 );
+		pool_add( rpc_url );
+		pool_select( 0 );   // later --pool/-o values are backups
 		break;
 	}
 	case 'O':  // userpass
@@ -2586,7 +2701,11 @@ static void parse_cmdline(int argc, char *argv[])
          opt_payout_addr = strdup( pos );
       }
       else if ( npos == 2 )
-         parse_arg( 'o', pos );   // pool: host:port or a stratum URL
+      {
+         pool_add_as_primary = 1;   // pool: host:port or a stratum URL
+         parse_arg( 'o', pos );
+         pool_add_as_primary = 0;
+      }
       else
       {
          fprintf( stderr, "%s: unexpected argument -- '%s'\n", argv[0], pos );
@@ -3497,6 +3616,8 @@ int main(int argc, char *argv[])
       const char *colon = strchr( up, ':' );
       printf( "algo:      %s\n", algo_names[opt_algo] );
       printf( "url:       %s\n", rpc_url ? rpc_url : "(none)" );
+      for ( int k = 1; k < pool_count; k++ )
+         printf( "backup %d:  %s\n", k, pool_urls[k] );
       printf( "user:      %.*s\n", colon ? (int)(colon - up) : (int)strlen(up), up );
       printf( "password:  %s\n", colon && colon[1] ? "(set)" : "(empty)" );
       printf( "network:   %s\n", opt_testnet ? "testnet" : "mainnet" );

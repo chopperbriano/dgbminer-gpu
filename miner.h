@@ -543,6 +543,7 @@ __declspec(align(64)) struct stratum_ctx {
 
 BOOL stratum_socket_full(struct stratum_ctx *sctx, int timeout);
 BOOL stratum_send_line(struct stratum_ctx *sctx, char *s);
+BOOL  stratum_probe(const char *url);
 char *stratum_recv_line(struct stratum_ctx *sctx);
 BOOL stratum_connect(struct stratum_ctx *sctx, const char *url);
 void stratum_disconnect(struct stratum_ctx *sctx);
@@ -639,6 +640,7 @@ Usage: dgbminergpu ALGO ADDRESS POOL [OPTIONS]\n\
   ALGO      odo, qubit, skein, scrypt or sha256d\n\
   ADDRESS   your DigiByte address; add .name to name this rig on the pool\n\
   POOL      host:port, or a stratum+tcp:// or stratum+ssl:// URL\n\
+            (several, comma-separated: the first is primary, the rest backups)\n\
 \n\
 Every NVIDIA GPU is used and each one tunes its own batch size.\n\
 \n\
@@ -667,6 +669,7 @@ Usage: dgbminergpu ALGO ADDRESS POOL [OPTIONS]\n\
 All options:\n\
  Pool\n\
       --pool=URL        pool: host:port or stratum+tcp:// / stratum+ssl:// URL\n\
+                        repeat it, or give POOL as a,b,c, for backup pools\n\
   -o, --url=URL         same as --pool\n\
   -u, --user=USER       pool username (default: ADDRESS)\n\
   -p, --pass=PASS       pool password (default: x)\n\

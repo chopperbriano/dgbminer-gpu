@@ -1110,6 +1110,19 @@ BOOL  stratum_connect(struct stratum_ctx *sctx, const char *url)
 	return TRUE;
 }
 
+// Can we open a connection to this pool right now? Used to notice when the
+// primary pool is back while mining on a backup. Does not touch sctx.
+BOOL  stratum_probe(const char *url)
+{
+	char host[256], err[160];
+	int port, tls;
+	if (!stratum_parse_url(url, host, sizeof(host), &port, &tls)) return FALSE;
+	net_conn *c = net_connect(host, port, tls, err, sizeof(err));
+	if (!c) return FALSE;
+	net_close(c);
+	return TRUE;
+}
+
 void stratum_disconnect(struct stratum_ctx *sctx)
 {
 	pthread_mutex_lock(&sctx->sock_lock);
