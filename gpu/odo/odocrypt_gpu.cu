@@ -58,10 +58,17 @@ static_assert(offsetof(DgbOdoTables, sbox2) == ODO_SBOX1_BYTES, "table layout");
 #define ODO_HD static __host__ __device__ __forceinline__
 
 // Per-epoch uniform tables (only the pbox/rotation/roundKey parts are read
-// on the device; the sboxes come from shared memory).
-__constant__ static DgbOdoTables d_odo;
-__constant__ static uint32_t     d_header[20];   // canonical header, LE words
-__constant__ static uint32_t     d_target[8];
+// on the device; the sboxes come from shared memory). In the ODO_TEMPLATE
+// build these are module globals with plain names, so the host can find them
+// in the per-epoch module by name.
+#ifdef ODO_TEMPLATE
+#define ODO_CONST __constant__
+#else
+#define ODO_CONST __constant__ static
+#endif
+ODO_CONST DgbOdoTables d_odo;
+ODO_CONST uint32_t     d_header[20];   // canonical header, LE words
+ODO_CONST uint32_t     d_target[8];
 
 // Host copy used by dgb_odo_hash_emul(). Not thread-safe; test-only.
 static const DgbOdoTables *g_emul_tables = NULL;
@@ -70,6 +77,53 @@ static const DgbOdoTables *g_emul_tables = NULL;
 #define ODO_U d_odo
 #else
 #define ODO_U (*g_emul_tables)
+#endif
+
+// ---------------------------------------------------------------------------
+// Per-epoch constants: pbox rotations and masks, word rotations.
+//
+// The generic kernel reads them from __constant__ memory, so every 64-bit
+// rotation needs two selects to pick the half order (r >= 32 or not). The
+// ODO_TEMPLATE build (compiled to PTX and embedded in the exe, see
+// the host code further down) emits each one as a placeholder immediate instead: once an
+// epoch's key is known the host writes the real values into the PTX and the
+// driver compiles it, so the rotations become immediate funnel shifts and
+// the selects fold away (per round: 1280 -> 1117 instructions on sm_61,
+// 1229 -> 1117 on sm_86, and no spills under the 64-register cap).
+//
+// Placeholder ids (value = ODO_PH_BASE + id):
+//   pbox rotation [p][sub][k]  p*25 + sub*5 + k                 0..49
+//   word rotation [j]          50 + j                           50..55
+//   pbox mask [p][sub][i]      56 + (p*30 + sub*5 + i)*2 + hi   56..175
+// ---------------------------------------------------------------------------
+#define ODO_PH_BASE  0xD0D00000u
+#define ODO_PH_COUNT 176
+static_assert(DGB_ODO_PBOX_SUBROUNDS == 6 && DGB_ODO_STATE_SIZE == 10 &&
+              DGB_ODO_ROTATION_COUNT == 6, "placeholder layout");
+
+#if defined(ODO_TEMPLATE) && defined(__CUDA_ARCH__)
+// After unrolling, id is a compile-time constant and the switch folds to one
+// asm statement carrying that placeholder.
+#define ODO_PHC(n)  case (n): { uint32_t v; asm volatile("mov.b32 %0, %1;" : "=r"(v) : "n"(ODO_PH_BASE + (n))); return v; }
+#define ODO_PHC4(n)  ODO_PHC(n) ODO_PHC((n)+1) ODO_PHC((n)+2) ODO_PHC((n)+3)
+#define ODO_PHC16(n) ODO_PHC4(n) ODO_PHC4((n)+4) ODO_PHC4((n)+8) ODO_PHC4((n)+12)
+static __device__ __forceinline__ uint32_t odo_ph(const unsigned id)
+{
+    switch (id) {
+        ODO_PHC16(0)   ODO_PHC16(16)  ODO_PHC16(32)  ODO_PHC16(48)
+        ODO_PHC16(64)  ODO_PHC16(80)  ODO_PHC16(96)  ODO_PHC16(112)
+        ODO_PHC16(128) ODO_PHC16(144) ODO_PHC16(160)
+    }
+    return 0;
+}
+#define ODO_PROT(p,sub,k) odo_ph((p)*25 + (sub)*5 + (k))
+#define ODO_ROT(j)        odo_ph(50 + (j))
+#define ODO_MASK(p,sub,i) (((uint64_t)odo_ph(56 + ((p)*30 + (sub)*5 + (i))*2 + 1) << 32) \
+                          | odo_ph(56 + ((p)*30 + (sub)*5 + (i))*2))
+#else
+#define ODO_PROT(p,sub,k) ((uint32_t)ODO_U.pbox[p].rotation[sub][k])
+#define ODO_ROT(j)        ((uint32_t)ODO_U.rotations[j])
+#define ODO_MASK(p,sub,i) (ODO_U.pbox[p].mask[sub][i])
 #endif
 
 // ---------------------------------------------------------------------------
@@ -120,7 +174,7 @@ ODO_HD void odo_apply_pbox(uint64_t s[ODO_STATE_SIZE], const int p)
         // Masked swaps between word pairs (2i, 2i+1): a bitwise select.
         #pragma unroll
         for (int i = 0; i < ODO_STATE_SIZE / 2; i++) {
-            const uint64_t m = ODO_U.pbox[p].mask[sub][i];
+            const uint64_t m = ODO_MASK(p, sub, i);
             const uint64_t a = s[2*i], b = s[2*i+1];
             s[2*i]   = (a & ~m) | (b & m);
             s[2*i+1] = (b & ~m) | (a & m);
@@ -136,7 +190,7 @@ ODO_HD void odo_apply_pbox(uint64_t s[ODO_STATE_SIZE], const int p)
         #pragma unroll
         for (int i = 0; i < ODO_STATE_SIZE; i++) {
             s[i] = (i & 1) ? t[i]
-                           : odo_rotl64(t[i], (uint32_t)ODO_U.pbox[p].rotation[sub][i/2]);
+                           : odo_rotl64(t[i], ODO_PROT(p, sub, i/2));
         }
     }
 }
@@ -187,7 +241,7 @@ ODO_HD void odo_apply_rotations(uint64_t s[ODO_STATE_SIZE])
 
     #pragma unroll
     for (int j = 0; j < ODO_ROTATION_COUNT; j++) {
-        const uint32_t r = (uint32_t)ODO_U.rotations[j];
+        const uint32_t r = ODO_ROT(j);
         if (r & 32) {
             #pragma unroll
             for (int i = 0; i < ODO_STATE_SIZE; i++) {
@@ -316,7 +370,7 @@ __device__ __forceinline__ void odo_load_sboxes(uint4 *s_tab, const uint4 *__res
 
 #define ODO_MAX_RESULTS 8   // d_res[0] = count, d_res[1..8] = nonces
 
-__global__ __launch_bounds__(ODO_TPB, 2)
+extern "C" __global__ __launch_bounds__(ODO_TPB, 4)
 void odo_gpu_hash_80(uint32_t threads, uint32_t startNonce,
                      const uint4 *__restrict__ g_sbox, uint32_t *__restrict__ d_res)
 {
@@ -346,7 +400,7 @@ void odo_gpu_hash_80(uint32_t threads, uint32_t startNonce,
     if (slot < ODO_MAX_RESULTS) d_res[1 + slot] = nonce;
 }
 
-__global__ void odo_gpu_hash_one_k(uint32_t nonce, const uint4 *__restrict__ g_sbox,
+extern "C" __global__ void odo_gpu_hash_one_k(uint32_t nonce, const uint4 *__restrict__ g_sbox,
                                    uint32_t *__restrict__ d_out)
 {
     __shared__ uint4 s_tab[ODO_SBOX_UINT4];
@@ -365,6 +419,13 @@ __global__ void odo_gpu_hash_one_k(uint32_t nonce, const uint4 *__restrict__ g_s
 // ---------------------------------------------------------------------------
 // Host API
 // ---------------------------------------------------------------------------
+#ifndef ODO_TEMPLATE   // the template build only needs the kernels
+#include <cuda.h>
+#include <string>
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
 static uint32_t *g_d_res[MAX_GPUS]   = { NULL };
 static uint4    *g_d_sbox[MAX_GPUS]  = { NULL };
 static uint32_t *g_h_res[MAX_GPUS]   = { NULL };   // pinned
@@ -378,6 +439,198 @@ static int odo_check(const char *what)
     return -1;
 }
 
+// ---------------------------------------------------------------------------
+// Per-epoch specialised kernel (see "Per-epoch constants" above).
+//
+// odo_ptx_template is the ODO_TEMPLATE build of this file as PTX, embedded by
+// CMake. For a new key we write the epoch's rotations and masks over the
+// placeholder immediates and let the driver JIT it (about a second, once per
+// 10-day epoch; the driver also caches the result on disk). Any failure, or
+// a GPU/CPU mismatch in the caller's self-check, falls back to the generic
+// kernel. DGB_ODO_GENERIC=1 forces the generic kernel (for A/B runs).
+// ---------------------------------------------------------------------------
+extern "C" const char odo_ptx_template[];
+
+// Driver API entry points, loaded from nvcuda.dll at run time so the exe
+// still starts on machines without an NVIDIA driver (--no-gpu, --selftest).
+static struct {
+    CUresult (CUDAAPI *ModuleLoadDataEx)(CUmodule *, const void *, unsigned, CUjit_option *, void **);
+    CUresult (CUDAAPI *ModuleUnload)(CUmodule);
+    CUresult (CUDAAPI *ModuleGetFunction)(CUfunction *, CUmodule, const char *);
+    CUresult (CUDAAPI *ModuleGetGlobal)(CUdeviceptr *, size_t *, CUmodule, const char *);
+    CUresult (CUDAAPI *MemcpyHtoD)(CUdeviceptr, const void *, size_t);
+    CUresult (CUDAAPI *LaunchKernel)(CUfunction, unsigned, unsigned, unsigned, unsigned,
+                                     unsigned, unsigned, unsigned, CUstream, void **, void **);
+    CUresult (CUDAAPI *FuncSetAttribute)(CUfunction, CUfunction_attribute, int);
+    int state;   // 0 not tried, 1 loaded, -1 unavailable
+} cu;
+
+static int odo_cu_load(void)
+{
+    if (cu.state) return cu.state > 0;
+    cu.state = -1;
+    HMODULE h = LoadLibraryExA("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!h) return 0;
+#define ODO_CU(field, name) \
+    if (!(*(FARPROC *)&cu.field = GetProcAddress(h, name))) return 0;
+    ODO_CU(ModuleLoadDataEx,  "cuModuleLoadDataEx")
+    ODO_CU(ModuleUnload,      "cuModuleUnload")
+    ODO_CU(ModuleGetFunction, "cuModuleGetFunction")
+    ODO_CU(ModuleGetGlobal,   "cuModuleGetGlobal_v2")
+    ODO_CU(MemcpyHtoD,        "cuMemcpyHtoD_v2")
+    ODO_CU(LaunchKernel,      "cuLaunchKernel")
+    ODO_CU(FuncSetAttribute,  "cuFuncSetAttribute")
+#undef ODO_CU
+    cu.state = 1;
+    return 1;
+}
+
+struct OdoSpec {
+    CUmodule    mod;
+    CUfunction  scan, one;
+    CUdeviceptr c_odo, c_header, c_target;
+    int         ok;
+};
+static OdoSpec g_spec[MAX_GPUS];
+
+static int odo_want_generic(void)
+{
+    const char *e = getenv("DGB_ODO_GENERIC");
+    return e && *e && *e != '0';
+}
+
+// The template PTX with every "mov.b32 %rN, <placeholder>;" immediate
+// replaced by the epoch's value. Returns an empty string if the template
+// does not hold exactly the placeholders we expect.
+static std::string odo_spec_ptx(const DgbOdoTables *t, int *written = NULL)
+{
+    uint32_t v[ODO_PH_COUNT];
+    for (int p = 0; p < 2; p++)
+        for (int sub = 0; sub < DGB_ODO_PBOX_SUBROUNDS; sub++)
+            for (int i = 0; i < DGB_ODO_STATE_SIZE / 2; i++) {
+                const uint64_t m = t->pbox[p].mask[sub][i];
+                v[56 + (p*30 + sub*5 + i)*2]     = (uint32_t)m;
+                v[56 + (p*30 + sub*5 + i)*2 + 1] = (uint32_t)(m >> 32);
+                if (sub < DGB_ODO_PBOX_SUBROUNDS - 1)
+                    v[p*25 + sub*5 + i] = (uint32_t)t->pbox[p].rotation[sub][i];
+            }
+    for (int j = 0; j < DGB_ODO_ROTATION_COUNT; j++)
+        v[50 + j] = (uint32_t)t->rotations[j];
+
+    const char *src = odo_ptx_template;
+    std::string out;
+    out.reserve(strlen(src) + 4096);
+    int seen[ODO_PH_COUNT] = { 0 };
+    const char *key = "mov.b32 %r";
+    for (;;) {
+        const char *m = strstr(src, key);
+        if (!m) { out.append(src); break; }
+        const char *comma = strchr(m, ',');
+        const char *semi  = comma ? strchr(comma, ';') : NULL;
+        if (!comma || !semi) { out.append(src); break; }
+        char *end = NULL;
+        const long long val = strtoll(comma + 1, &end, 0);
+        const uint32_t u = (uint32_t)val;
+        if (end == semi && u >= ODO_PH_BASE && u < ODO_PH_BASE + ODO_PH_COUNT) {
+            char num[16];
+            snprintf(num, sizeof(num), " 0x%08X", v[u - ODO_PH_BASE]);
+            out.append(src, comma + 1 - src);
+            out.append(num);
+            seen[u - ODO_PH_BASE]++;
+            src = semi;
+        } else {
+            out.append(src, semi - src);
+            src = semi;
+        }
+    }
+    int total = 0;
+    for (int i = 0; i < ODO_PH_COUNT; i++) total += seen[i];
+    if (written) *written = total;
+    for (int i = 0; i < ODO_PH_COUNT; i++)
+        if (!seen[i]) return std::string();
+
+    // Claim an old PTX ISA version so older drivers can JIT it too: the
+    // kernel uses nothing newer (checked with ptxas back to ISA 6.0).
+    const size_t vp = out.find(".version ");
+    if (vp != std::string::npos) {
+        const size_t eol = out.find('\n', vp);
+        out.replace(vp, eol - vp, ".version 6.0");
+    }
+    return out;
+}
+
+static void odo_spec_unload(int thr_id)
+{
+    if (g_spec[thr_id].mod) cu.ModuleUnload(g_spec[thr_id].mod);
+    memset(&g_spec[thr_id], 0, sizeof(g_spec[thr_id]));
+}
+
+static int odo_spec_load(int thr_id, const DgbOdoTables *t)
+{
+    odo_spec_unload(thr_id);
+    if (odo_want_generic() || !odo_cu_load()) return -1;
+
+    const std::string ptx = odo_spec_ptx(t);
+    if (ptx.empty()) {
+        fprintf(stderr, "[odo-gpu] specialised kernel: template placeholders missing\n");
+        return -1;
+    }
+
+    char log[4096] = "";
+    CUjit_option opt[] = { CU_JIT_MAX_REGISTERS, CU_JIT_OPTIMIZATION_LEVEL,
+                           CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES };
+    void *val[] = { (void *)(uintptr_t)64,   // 4 blocks/SM; no spills at 64
+                    (void *)(uintptr_t)4,
+                    (void *)log, (void *)(uintptr_t)sizeof(log) };
+    OdoSpec &sp = g_spec[thr_id];
+    CUresult r = cu.ModuleLoadDataEx(&sp.mod, ptx.c_str(), 4, opt, val);
+    if (r != CUDA_SUCCESS) {
+        fprintf(stderr, "[odo-gpu] specialised kernel JIT failed (%d) %s\n", (int)r, log);
+        sp.mod = NULL;
+        return -1;
+    }
+    size_t sz = 0, szh = 0, szt = 0;
+    if (cu.ModuleGetFunction(&sp.scan, sp.mod, "odo_gpu_hash_80") != CUDA_SUCCESS ||
+        cu.ModuleGetFunction(&sp.one, sp.mod, "odo_gpu_hash_one_k") != CUDA_SUCCESS ||
+        cu.ModuleGetGlobal(&sp.c_odo, &sz, sp.mod, "d_odo") != CUDA_SUCCESS ||
+        cu.ModuleGetGlobal(&sp.c_header, &szh, sp.mod, "d_header") != CUDA_SUCCESS ||
+        cu.ModuleGetGlobal(&sp.c_target, &szt, sp.mod, "d_target") != CUDA_SUCCESS ||
+        sz != sizeof(DgbOdoTables) || szh != 80 || szt != 32 ||
+        cu.MemcpyHtoD(sp.c_odo, t, sizeof(*t)) != CUDA_SUCCESS) {
+        fprintf(stderr, "[odo-gpu] specialised kernel: module setup failed\n");
+        odo_spec_unload(thr_id);
+        return -1;
+    }
+    cu.FuncSetAttribute(sp.scan, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT,
+                       CU_SHAREDMEM_CARVEOUT_MAX_SHARED);
+    sp.ok = 1;
+    return 0;
+}
+
+extern "C" int dgb_odo_spec_ptx_check(const DgbOdoTables *t, const char *dump_path)
+{
+    int written = 0;
+    const std::string ptx = odo_spec_ptx(t, &written);
+    if (ptx.empty()) return written ? -written : -1;
+    if (dump_path && *dump_path) {
+        FILE *f = fopen(dump_path, "wb");
+        if (f) { fwrite(ptx.data(), 1, ptx.size(), f); fclose(f); }
+    }
+    return written;
+}
+
+extern "C" int dgb_odo_gpu_specialized(int thr_id)
+{
+    return thr_id >= 0 && thr_id < MAX_GPUS && g_spec[thr_id].ok;
+}
+
+// Drop to the generic kernel (e.g. after a failed self-check).
+extern "C" void dgb_odo_gpu_use_generic(int thr_id)
+{
+    if (thr_id >= 0 && thr_id < MAX_GPUS) odo_spec_unload(thr_id);
+}
+
+// ---------------------------------------------------------------------------
 extern "C" int dgb_odo_gpu_init(int thr_id, int device_id)
 {
     if (thr_id < 0 || thr_id >= MAX_GPUS) return -1;
@@ -399,37 +652,53 @@ extern "C" void dgb_odo_gpu_free(int thr_id)
 {
     if (thr_id < 0 || thr_id >= MAX_GPUS || !g_init[thr_id]) return;
     cudaDeviceSynchronize();
+    odo_spec_unload(thr_id);
     cudaFree(g_d_res[thr_id]);      g_d_res[thr_id] = NULL;
     cudaFree(g_d_sbox[thr_id]);     g_d_sbox[thr_id] = NULL;
     cudaFreeHost(g_h_res[thr_id]);  g_h_res[thr_id] = NULL;
     g_init[thr_id] = 0;
 }
 
+// Upload a new epoch's tables, then build the specialised kernel for it.
 extern "C" int dgb_odo_gpu_set_tables(int thr_id, const DgbOdoTables *t)
 {
     cudaMemcpyToSymbol(d_odo, t, sizeof(*t), 0, cudaMemcpyHostToDevice);
     cudaMemcpy(g_d_sbox[thr_id], t, ODO_SBOX_BYTES, cudaMemcpyHostToDevice);
-    return odo_check("set_tables");
+    if (odo_check("set_tables")) return -1;
+    odo_spec_load(thr_id, t);   // failure just means the generic kernel
+    return 0;
 }
 
-extern "C" void dgb_odo_gpu_set_header(const uint32_t header[20])
+extern "C" void dgb_odo_gpu_set_header(int thr_id, const uint32_t header[20])
 {
     cudaMemcpyToSymbol(d_header, header, 80, 0, cudaMemcpyHostToDevice);
+    if (dgb_odo_gpu_specialized(thr_id))
+        cu.MemcpyHtoD(g_spec[thr_id].c_header, header, 80);
 }
 
-extern "C" void dgb_odo_gpu_set_target(const uint32_t target[8])
+extern "C" void dgb_odo_gpu_set_target(int thr_id, const uint32_t target[8])
 {
     cudaMemcpyToSymbol(d_target, target, 32, 0, cudaMemcpyHostToDevice);
+    if (dgb_odo_gpu_specialized(thr_id))
+        cu.MemcpyHtoD(g_spec[thr_id].c_target, target, 32);
 }
 
 extern "C" int dgb_odo_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
                                 uint32_t *nonces, int max_nonces)
 {
     cudaMemsetAsync(g_d_res[thr_id], 0, sizeof(uint32_t));
-    const dim3 block(ODO_TPB);
-    const dim3 grid((throughput + ODO_TPB - 1) / ODO_TPB);
-    odo_gpu_hash_80<<<grid, block>>>(throughput, startNonce, g_d_sbox[thr_id], g_d_res[thr_id]);
-    if (odo_check("hash_80 launch")) return -1;
+    const unsigned grid = (throughput + ODO_TPB - 1) / ODO_TPB;
+    if (dgb_odo_gpu_specialized(thr_id)) {
+        void *args[] = { &throughput, &startNonce, &g_d_sbox[thr_id], &g_d_res[thr_id] };
+        if (cu.LaunchKernel(g_spec[thr_id].scan, grid, 1, 1, ODO_TPB, 1, 1, 0, 0, args, NULL)
+                != CUDA_SUCCESS) {
+            fprintf(stderr, "[odo-gpu] specialised kernel launch failed\n");
+            return -1;
+        }
+    } else {
+        odo_gpu_hash_80<<<grid, ODO_TPB>>>(throughput, startNonce, g_d_sbox[thr_id], g_d_res[thr_id]);
+        if (odo_check("hash_80 launch")) return -1;
+    }
     if (cudaMemcpy(g_h_res[thr_id], g_d_res[thr_id], (1 + ODO_MAX_RESULTS) * sizeof(uint32_t),
                    cudaMemcpyDeviceToHost) != cudaSuccess)
         return odo_check("hash_80 result copy");
@@ -441,15 +710,25 @@ extern "C" int dgb_odo_gpu_scan(int thr_id, uint32_t throughput, uint32_t startN
     return count;
 }
 
+// Hash one nonce on the GPU with the kernel that is mining (specialised if
+// loaded), for the per-epoch GPU-vs-CPU self-check.
 extern "C" int dgb_odo_gpu_hash_one(int thr_id, uint32_t nonce, uint32_t out[8])
 {
     uint32_t *d_tmp = NULL;
     if (cudaMalloc(&d_tmp, 8 * sizeof(uint32_t)) != cudaSuccess) return odo_check("hash_one alloc");
-    odo_gpu_hash_one_k<<<1, ODO_TPB>>>(nonce, g_d_sbox[thr_id], d_tmp);
+    if (dgb_odo_gpu_specialized(thr_id)) {
+        void *args[] = { &nonce, &g_d_sbox[thr_id], &d_tmp };
+        if (cu.LaunchKernel(g_spec[thr_id].one, 1, 1, 1, ODO_TPB, 1, 1, 0, 0, args, NULL)
+                != CUDA_SUCCESS)
+            memset(out, 0, 32);
+    } else
+        odo_gpu_hash_one_k<<<1, ODO_TPB>>>(nonce, g_d_sbox[thr_id], d_tmp);
     cudaMemcpy(out, d_tmp, 8 * sizeof(uint32_t), cudaMemcpyDeviceToHost);
     cudaFree(d_tmp);
     return odo_check("hash_one");
 }
+
+#endif // !ODO_TEMPLATE
 
 // Run the device hash code on the host (same source, portable intrinsics).
 extern "C" void dgb_odo_hash_emul(const DgbOdoTables *t, const uint32_t header[20],

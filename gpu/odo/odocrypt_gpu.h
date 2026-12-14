@@ -45,8 +45,17 @@ int  dgb_odo_gpu_init(int thr_id, int device_id);
 void dgb_odo_gpu_free(int thr_id);
 // Upload tables for a new key. Returns 0 on success.
 int  dgb_odo_gpu_set_tables(int thr_id, const DgbOdoTables *t);
-void dgb_odo_gpu_set_header(const uint32_t header[20]);
-void dgb_odo_gpu_set_target(const uint32_t target[8]);
+void dgb_odo_gpu_set_header(int thr_id, const uint32_t header[20]);
+void dgb_odo_gpu_set_target(int thr_id, const uint32_t target[8]);
+// Non-zero while the per-epoch specialised kernel is in use on this worker.
+int  dgb_odo_gpu_specialized(int thr_id);
+// Switch this worker back to the generic kernel until the next key change.
+void dgb_odo_gpu_use_generic(int thr_id);
+// Self-test: build the per-epoch kernel source for these tables (no GPU
+// needed). Returns the number of placeholder values written
+// (DGB_ODO_SPEC_VALUES when complete), optionally saving it to dump_path.
+#define DGB_ODO_SPEC_VALUES 352
+int  dgb_odo_spec_ptx_check(const DgbOdoTables *t, const char *dump_path);
 // Scan throughput nonces from startNonce. Writes up to max_nonces winning
 // nonces (raw values, as stored in pdata[19]) and returns how many, or -1
 // on a CUDA error.

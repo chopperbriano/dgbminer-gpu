@@ -159,7 +159,7 @@ through the scrolling region — useful if the TUI is misbehaving.
 
 | Algo | Kernel | Notes |
 |---|---|---|
-| **odo** | `gpu/odo/odocrypt_gpu.cu` | S-boxes staged in shared memory (constant memory serializes data-dependent lookups); state in registers; funnel-shift rotations, with per-epoch rotation amounts handled by one warp-uniform branch per rotation instead of per-word selects. Key interval 10 days on mainnet, 1 day on testnet. |
+| **odo** | `gpu/odo/odocrypt_gpu.cu` | S-boxes staged in shared memory (constant memory serializes data-dependent lookups); state in registers; funnel-shift rotations, with per-epoch rotation amounts handled by one warp-uniform branch per rotation instead of per-word selects. At each key change (10 days on mainnet, 1 day on testnet) the rotations and masks are written into an embedded PTX copy of the kernel and the driver compiles a specialised kernel for that epoch (per round: 1280 to 1117 instructions on GTX 10-series, 1229 to 1117 on RTX 30-series, no branches, no register spills); it is checked against the CPU hash and the generic kernel is used if it fails. `DGB_ODO_GENERIC=1` forces the generic kernel. |
 | **sha256d** | `gpu/sha256/sha256d_gpu.cu` | Midstate, first 3 rounds of block 2, and W16/W17 precomputed per header; K constants as immediates; second hash stops after round 60. |
 | **scrypt** | `gpu/scrypt/scrypt_gpu.cu` | PBKDF2 and ROMix fully on the GPU; batch from occupancy, lookup gap (1/2/4/8) picked from free VRAM. |
 | **skein** | `gpu/skein/fast/sf_skein.cu` | Fused Skein-512 + SHA-256 kernel from alexis78/ccminer: nonce-independent key schedule and part of round 1 precomputed on the host, early exit on the last SHA-256 word. `DGB_SKEIN_LEGACY=1` switches back to the tpruvot kernel. |

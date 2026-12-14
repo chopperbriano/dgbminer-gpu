@@ -71,8 +71,8 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
         g_selfcheck_done[thr_id] = 0;
     }
 
-    dgb_odo_gpu_set_header(endiandata);
-    dgb_odo_gpu_set_target(ptarget);
+    dgb_odo_gpu_set_header(thr_id, endiandata);
+    dgb_odo_gpu_set_target(thr_id, ptarget);
 
     // Once per key: confirm the GPU agrees with the CPU reference.
     if (!g_selfcheck_done[thr_id]) {
@@ -81,12 +81,22 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
         memcpy(chk, endiandata, sizeof(chk));
         chk[19] = swab32(first_nonce);
         odo_hash_80_cpu(key, chk, cpu_h);
-        if (dgb_odo_gpu_hash_one(thr_id, first_nonce, gpu_h) != 0 ||
-            memcmp(cpu_h, gpu_h, sizeof(cpu_h)) != 0)
+        int ok = dgb_odo_gpu_hash_one(thr_id, first_nonce, gpu_h) == 0 &&
+                 memcmp(cpu_h, gpu_h, sizeof(cpu_h)) == 0;
+        if (!ok && dgb_odo_gpu_specialized(thr_id)) {
+            // The per-epoch kernel disagrees: mine with the generic one.
+            applog(LOG_WARNING, "GPU #%d: odo specialised kernel mismatch, using generic",
+                   thr_id);
+            dgb_odo_gpu_use_generic(thr_id);
+            ok = dgb_odo_gpu_hash_one(thr_id, first_nonce, gpu_h) == 0 &&
+                 memcmp(cpu_h, gpu_h, sizeof(cpu_h)) == 0;
+        }
+        if (!ok)
             applog(LOG_WARNING, "GPU #%d: odo GPU/CPU hash MISMATCH (key %08x)",
                    thr_id, key);
         else
-            applog(LOG_INFO, "GPU #%d: odo key %08x, GPU matches CPU", thr_id, key);
+            applog(LOG_INFO, "GPU #%d: odo key %08x, GPU matches CPU (%s kernel)",
+                   thr_id, key, dgb_odo_gpu_specialized(thr_id) ? "epoch" : "generic");
     }
 
     do {

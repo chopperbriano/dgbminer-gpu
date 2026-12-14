@@ -10,6 +10,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "gpu/odo/odocrypt_gpu.h"
@@ -109,6 +110,15 @@ int dgb_odo_selftest(void)
         failures += (match != N);
     }
 
+    // 4. The per-epoch kernel source: every placeholder is found and
+    //    replaced. DGB_ODO_PTX_DUMP=<file> writes the result for ptxas.
+    {
+        const int r = dgb_odo_spec_ptx_check(&tables_a, getenv("DGB_ODO_PTX_DUMP"));
+        fprintf(stdout, "[4] epoch kernel PTX: %d values written  %s\n",
+                r, r == DGB_ODO_SPEC_VALUES ? "OK" : "FAIL");
+        failures += (r != DGB_ODO_SPEC_VALUES);
+    }
+
 #else
     fprintf(stdout, "[3] CUDA not built in: GPU checks skipped\n");
 #endif
@@ -130,7 +140,7 @@ int dgb_odo_selftest_device(int thr, int dev)
     for (int i = 0; i < 20; i++) hdr[i] = rng();
     dgb_odo_build_tables(&tables_a, key);
     dgb_odo_gpu_set_tables(thr, &tables_a);
-    dgb_odo_gpu_set_header(hdr);
+    dgb_odo_gpu_set_header(thr, hdr);
 
     int dev_ok = 1;
     for (uint32_t nonce = 0; nonce < 4; nonce++) {
@@ -152,7 +162,7 @@ int dgb_odo_selftest_device(int thr, int dev)
     uint32_t target[8];
     for (int i = 0; i < 7; i++) target[i] = 0xffffffffu;
     target[7] = 0x000fffffu;
-    dgb_odo_gpu_set_target(target);
+    dgb_odo_gpu_set_target(thr, target);
     uint32_t found[8];
     int nf = dgb_odo_gpu_scan(thr, 1u << 16, 1000u, found, 8);
     int good = 0;

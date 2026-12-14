@@ -146,6 +146,32 @@ set(DGB_CUDA_SOURCES
 
 if(WITH_CUDA)
     list(APPEND DGB_SOURCES ${DGB_CUDA_SOURCES})
+
+    # odo: the kernel as PTX with placeholder constants, embedded in the exe.
+    # At each epoch change the miner writes that epoch's rotations and masks
+    # into it and lets the driver JIT a specialised kernel (fewer
+    # instructions, fewer registers). compute_52 so every supported GPU can
+    # JIT it.
+    separate_arguments(_odo_cuda_flags NATIVE_COMMAND "${CMAKE_CUDA_FLAGS}")
+    set(_odo_ptx ${CMAKE_CURRENT_BINARY_DIR}/odo_template.ptx)
+    set(_odo_ptx_c ${CMAKE_CURRENT_BINARY_DIR}/odo_template_ptx.c)
+    add_custom_command(
+        OUTPUT ${_odo_ptx}
+        COMMAND ${CMAKE_CUDA_COMPILER} ${_odo_cuda_flags} -ptx -O3 --use_fast_math
+                -arch=compute_52 -Wno-deprecated-gpu-targets -DODO_TEMPLATE -DUSE_CUDA=1
+                -I${CMAKE_CURRENT_SOURCE_DIR}/gpu -I${CMAKE_CURRENT_SOURCE_DIR}/gpu/odo
+                ${CMAKE_CURRENT_SOURCE_DIR}/gpu/odo/odocrypt_gpu.cu -o ${_odo_ptx}
+        DEPENDS gpu/odo/odocrypt_gpu.cu gpu/odo/odocrypt_gpu.h
+        COMMENT "odo: template PTX"
+        VERBATIM)
+    add_custom_command(
+        OUTPUT ${_odo_ptx_c}
+        COMMAND ${CMAKE_COMMAND} -DIN=${_odo_ptx} -DOUT=${_odo_ptx_c} -DNAME=odo_ptx_template
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_text.cmake
+        DEPENDS ${_odo_ptx} cmake/embed_text.cmake
+        COMMENT "odo: embed template PTX"
+        VERBATIM)
+    list(APPEND DGB_SOURCES ${_odo_ptx_c})
 endif()
 
 add_executable(dgbminergpu ${DGB_SOURCES})
@@ -262,10 +288,10 @@ target_link_libraries(dgbminergpu PRIVATE
 if(WITH_CUDA)
     find_package(CUDAToolkit REQUIRED)
     # Static runtime so the resulting .exe does not need cudart64_*.dll
-    # next to it (distribution friendliness). The driver API library is
-    # always dynamic — it's resolved against nvcuda.dll shipped with the
-    # NVIDIA graphics driver on the end-user machine.
-    target_link_libraries(dgbminergpu PRIVATE CUDA::cudart_static CUDA::cuda_driver)
+    # next to it (distribution friendliness). The few driver API calls (odo
+    # per-epoch kernel) are loaded from nvcuda.dll at run time, so the exe
+    # also starts on machines without an NVIDIA driver.
+    target_link_libraries(dgbminergpu PRIVATE CUDA::cudart_static)
     target_include_directories(dgbminergpu PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/gpu
     )
