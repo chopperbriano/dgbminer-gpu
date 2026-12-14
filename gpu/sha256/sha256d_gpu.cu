@@ -3,9 +3,13 @@
 // Per-scan host precomputation (everything that does not depend on the
 // nonce):
 //   * midstate: compression of header bytes 0..63
-//   * block 2 rounds 0..2 (they only use message words W0..W2, which are
-//     header bytes 64..75); the nonce is W3, so the device starts at round 3
-//   * W16 and W17 of block 2 (they only use W0..W2, W9..W15)
+//   * block 2 rounds 0..3: rounds 0..2 only use W0..W2 (header bytes
+//     64..75), and the nonce (W3) enters round 3 only as an addend of the
+//     new d and h, so round 3 runs on the host with W3 = 0 and the device
+//     adds the nonce to those two words
+//   * h + K + W for rounds 4..6, whose h is still nonce-independent
+//   * W16 and W17, and all of W18/W19 except the nonce terms
+//     (W18 = c + s0(nonce), W19 = c + nonce)
 // On the device:
 //   * K constants are literals, so they become instruction immediates
 //   * Ch/Maj are plain C so the compiler emits one LOP3 each
@@ -36,9 +40,11 @@
 // Precomputed, nonce-independent values (one header per launch).
 struct Sha256dPre {
     uint32_t mid[8];    // midstate after header bytes 0..63
-    uint32_t st3[8];    // block-2 state after rounds 0..2
+    uint32_t st4[8];    // block-2 state after rounds 0..3 with W3 = 0
+    uint32_t hkw[3];    // h + K + W for block-2 rounds 4..6
     uint32_t w[3];      // block-2 W0..W2 (header bytes 64..75, BE)
     uint32_t w16, w17;  // block-2 W16, W17
+    uint32_t w18, w19;  // W18 - s0(nonce), W19 - nonce
     uint32_t target7;   // target word 7
 };
 
@@ -60,21 +66,28 @@ SHA_HD uint32_t sha256d_nonce(uint32_t nonce, uint32_t *full)
 {
     uint32_t S[8], W[16];
 
-    // Block 2 of the header, starting at round 3. W16 and W17 do not
-    // depend on the nonce, so they come precomputed.
+    // Block 2 of the header. Round 3 ran on the host with W3 = 0; the
+    // nonce only adds to its new d (S[0]) and h (S[4]).
     #pragma unroll
-    for (int i = 0; i < 8; i++) S[i] = SHA_PRE.st3[i];
+    for (int i = 0; i < 8; i++) S[i] = SHA_PRE.st4[i];
+    S[0] += nonce;
+    S[4] += nonce;
+    sha_round_hkw(S, 4, SHA_PRE.hkw[0]);
+    sha_round_hkw(S, 5, SHA_PRE.hkw[1]);
+    sha_round_hkw(S, 6, SHA_PRE.hkw[2]);
     W[0] = SHA_PRE.w[0]; W[1] = SHA_PRE.w[1]; W[2] = SHA_PRE.w[2];
     W[3] = nonce;
     W[4] = 0x80000000u;
     #pragma unroll
     for (int i = 5; i < 15; i++) W[i] = 0;
     W[15] = 640;
-    sha_rounds(S, W, 3, 16);
+    sha_rounds(S, W, 7, 16);
     W[0] = SHA_PRE.w16;
     W[1] = SHA_PRE.w17;
-    sha_rounds(S, W, 16, 18, 18);
-    sha_rounds(S, W, 18, 64);
+    W[2] = SHA_PRE.w18 + sha_s0(nonce);
+    W[3] = SHA_PRE.w19 + nonce;
+    sha_rounds(S, W, 16, 20, 20);
+    sha_rounds(S, W, 20, 64);
 
     uint32_t H[8];
     #pragma unroll
@@ -131,14 +144,21 @@ static void sha_precompute(Sha256dPre *p, const uint32_t endiandata[20], const u
     for (int i = 0; i < 8; i++) p->mid[i] = sha_iv(i) + S[i];
 
     for (int i = 0; i < 8; i++) S[i] = p->mid[i];
-    W[0] = M[16]; W[1] = M[17]; W[2] = M[18];
-    sha_rounds(S, W, 0, 3);
-    for (int i = 0; i < 8; i++) p->st3[i] = S[i];
+    W[0] = M[16]; W[1] = M[17]; W[2] = M[18]; W[3] = 0;   // nonce added on the GPU
+    sha_rounds(S, W, 0, 4);
+    for (int i = 0; i < 8; i++) p->st4[i] = S[i];
+    // h of rounds 4, 5, 6 is S[3], S[2], S[1]: untouched by the nonce.
+    p->hkw[0] = S[3] + sha_k(4) + 0x80000000u;
+    p->hkw[1] = S[2] + sha_k(5);
+    p->hkw[2] = S[1] + sha_k(6);
     p->w[0] = M[16]; p->w[1] = M[17]; p->w[2] = M[18];
 
     // W16 = s1(W14) + W9 + s0(W1) + W0 ; W17 = s1(W15) + W10 + s0(W2) + W1
+    // W18 = s1(W16) + W11 + s0(W3) + W2 ; W19 = s1(W17) + W12 + s0(W4) + W3
     p->w16 = sha_s1(0) + 0 + sha_s0(M[17]) + M[16];
     p->w17 = sha_s1(640) + 0 + sha_s0(M[18]) + M[17];
+    p->w18 = sha_s1(p->w16) + 0 + M[18];
+    p->w19 = sha_s1(p->w17) + 0 + sha_s0(0x80000000u);
     p->target7 = target[7];
 }
 

@@ -47,6 +47,17 @@ SHA_HD uint32_t sha_iv(int i)
     return H[i];
 }
 
+// One round given hkw = h + K[i] + W[i], so callers can precompute that sum
+// when h is known ahead (sha256d rounds 4..6).
+SHA_HD void sha_round_hkw(uint32_t S[8], const int i, const uint32_t hkw)
+{
+    uint32_t &a = S[(0 - i) & 7], &b = S[(1 - i) & 7], &c = S[(2 - i) & 7], &d = S[(3 - i) & 7];
+    uint32_t &e = S[(4 - i) & 7], &f = S[(5 - i) & 7], &g = S[(6 - i) & 7], &h = S[(7 - i) & 7];
+    const uint32_t t1 = hkw + sha_S1(e) + sha_ch(e, f, g);
+    d += t1;
+    h = t1 + sha_S0(a) + sha_maj(a, b, c);
+}
+
 // Rounds [first, last) on state S (8 words, rotating index: after round i
 // the logical 'a' is S[(-i-1) & 7]) with the message ring W[16]. With
 // constant bounds and full unrolling, every index is a compile-time
@@ -58,11 +69,7 @@ SHA_HD void sha_rounds(uint32_t S[8], uint32_t W[16], const int first, const int
     for (int i = first; i < last; i++) {
         if (i >= 16 && i >= expand_from)
             W[i & 15] += sha_s1(W[(i - 2) & 15]) + W[(i - 7) & 15] + sha_s0(W[(i - 15) & 15]);
-        uint32_t &a = S[(0 - i) & 7], &b = S[(1 - i) & 7], &c = S[(2 - i) & 7], &d = S[(3 - i) & 7];
-        uint32_t &e = S[(4 - i) & 7], &f = S[(5 - i) & 7], &g = S[(6 - i) & 7], &h = S[(7 - i) & 7];
-        const uint32_t t1 = h + sha_S1(e) + sha_ch(e, f, g) + sha_k(i) + W[i & 15];
-        d += t1;
-        h = t1 + sha_S0(a) + sha_maj(a, b, c);
+        sha_round_hkw(S, i, S[(7 - i) & 7] + sha_k(i) + W[i & 15]);
     }
 }
 
