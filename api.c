@@ -340,11 +340,17 @@ static void json_summary(char *out, size_t outlen)
 		GpuSensors s;
 		gpu_sensors_read(dev, &s);
 		JAPPEND(",\"sm\":%d,\"memory_mb\":%d,\"hashrate\":%.2f,\"batch\":%u,\"failed\":%s,"
-		        "\"paused\":%s,\"temp\":%d,\"power\":%d,\"fan\":%d,\"clock\":%d",
+		        "\"paused\":%s,\"temp\":%d,\"power\":%d,\"fan\":%d,\"clock\":%d,\"util\":%d,"
+		        "\"throttle\":[%s%s%s%s%s]",
 		        smaj * 10 + smin, mem, hr[i], gpu_batch_current(i),
 		        gpu_worker_is_failed(i) ? "true" : "false",
 		        miner_is_paused(i) ? "true" : "false",
-		        s.temp_c, s.power_w, s.fan_pct, s.sm_mhz);
+		        s.temp_c, s.power_w, s.fan_pct, s.sm_mhz, s.util_pct,
+		        (s.throttle & GPU_THROTTLE_POWER) ? "\"power\"" : "",
+		        (s.throttle & GPU_THROTTLE_POWER) && (s.throttle & ~GPU_THROTTLE_POWER) ? "," : "",
+		        (s.throttle & GPU_THROTTLE_THERMAL) ? "\"thermal\"" : "",
+		        (s.throttle & GPU_THROTTLE_THERMAL) && (s.throttle & GPU_THROTTLE_OTHER) ? "," : "",
+		        (s.throttle & GPU_THROTTLE_OTHER) ? "\"slowdown\"" : "");
 		// Efficiency, the number home miners compare cards by.
 		if (s.power_w > 0)
 			JAPPEND(",\"hash_per_watt\":%.2f", hr[i] / s.power_w);

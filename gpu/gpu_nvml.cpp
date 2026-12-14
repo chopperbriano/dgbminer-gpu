@@ -23,6 +23,9 @@ typedef nvmlReturn_t (*pfn_by_pci)(const char *, nvmlDevice_t *);
 typedef nvmlReturn_t (*pfn_temp)(nvmlDevice_t, int, unsigned int *);
 typedef nvmlReturn_t (*pfn_uint)(nvmlDevice_t, unsigned int *);
 typedef nvmlReturn_t (*pfn_clock)(nvmlDevice_t, int, unsigned int *);
+typedef struct { unsigned int gpu, memory; } nvmlUtilization_t;
+typedef nvmlReturn_t (*pfn_util)(nvmlDevice_t, nvmlUtilization_t *);
+typedef nvmlReturn_t (*pfn_u64)(nvmlDevice_t, unsigned long long *);
 
 static struct {
     pfn_init   init;
@@ -31,6 +34,8 @@ static struct {
     pfn_uint   power;         // nvmlDeviceGetPowerUsage (mW)
     pfn_uint   fan;           // nvmlDeviceGetFanSpeed (%)
     pfn_clock  clock;         // nvmlDeviceGetClockInfo (MHz)
+    pfn_util   util;          // nvmlDeviceGetUtilizationRates (%)
+    pfn_u64    reasons;       // nvmlDeviceGetCurrentClocksEventReasons / ...ThrottleReasons
 } nv;
 
 static std::once_flag g_once;
@@ -54,6 +59,10 @@ static void nvml_load(void)
     nv.power       = (pfn_uint)  GetProcAddress(h, "nvmlDeviceGetPowerUsage");
     nv.fan         = (pfn_uint)  GetProcAddress(h, "nvmlDeviceGetFanSpeed");
     nv.clock       = (pfn_clock) GetProcAddress(h, "nvmlDeviceGetClockInfo");
+    nv.util        = (pfn_util)  GetProcAddress(h, "nvmlDeviceGetUtilizationRates");
+    nv.reasons     = (pfn_u64)   GetProcAddress(h, "nvmlDeviceGetCurrentClocksEventReasons");
+    if (!nv.reasons)   // the older name, same function
+        nv.reasons = (pfn_u64)   GetProcAddress(h, "nvmlDeviceGetCurrentClocksThrottleReasons");
     if (!nv.init || !nv.by_pci || nv.init() != 0) return;
 
     int n = 0;
@@ -73,7 +82,7 @@ static void nvml_load(void)
 extern "C" int gpu_sensors_read(int device, GpuSensors *out)
 {
     memset(out, 0, sizeof(*out));
-    out->temp_c = out->power_w = out->fan_pct = out->sm_mhz = -1;
+    out->temp_c = out->power_w = out->fan_pct = out->sm_mhz = out->util_pct = -1;
     std::call_once(g_once, nvml_load);
     if (!g_ok || device < 0 || device >= DGB_MAX_GPUS || !g_have[device]) return -1;
 
@@ -87,6 +96,17 @@ extern "C" int gpu_sensors_read(int device, GpuSensors *out)
         out->fan_pct = (int)v;
     if (nv.clock && nv.clock(d, 1 /* NVML_CLOCK_SM */, &v) == 0)
         out->sm_mhz = (int)v;
+    nvmlUtilization_t u;
+    if (nv.util && nv.util(d, &u) == 0)
+        out->util_pct = (int)u.gpu;
+    unsigned long long r;
+    if (nv.reasons && nv.reasons(d, &r) == 0) {
+        // nvmlClocksEventReason*: 0x4 SwPowerCap, 0x80 HwPowerBrakeSlowdown,
+        // 0x20 SwThermalSlowdown, 0x40 HwThermalSlowdown, 0x8 HwSlowdown.
+        if (r & (0x4ull | 0x80ull)) out->throttle |= GPU_THROTTLE_POWER;
+        if (r & (0x20ull | 0x40ull)) out->throttle |= GPU_THROTTLE_THERMAL;
+        if ((r & 0x8ull) && !(r & (0x40ull | 0x80ull))) out->throttle |= GPU_THROTTLE_OTHER;
+    }
     return 0;
 }
 
@@ -96,7 +116,7 @@ extern "C" int gpu_sensors_read(int device, GpuSensors *out)
 {
     (void)device;
     memset(out, 0, sizeof(*out));
-    out->temp_c = out->power_w = out->fan_pct = out->sm_mhz = -1;
+    out->temp_c = out->power_w = out->fan_pct = out->sm_mhz = out->util_pct = -1;
     return -1;
 }
 

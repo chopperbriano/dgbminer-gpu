@@ -72,7 +72,12 @@ typedef struct {
     int power_w;   // board power draw, W
     int fan_pct;   // fan speed, % (-1 on passive cards)
     int sm_mhz;    // current SM clock, MHz
+    int util_pct;  // time a kernel was running over the driver's last sample, %
+    int throttle;  // GPU_THROTTLE_* bits: why the clock is below its maximum
 } GpuSensors;
+#define GPU_THROTTLE_POWER   1   // power limit (software or hardware brake)
+#define GPU_THROTTLE_THERMAL 2   // temperature (software or hardware)
+#define GPU_THROTTLE_OTHER   4   // hardware slowdown with no cause given
 int gpu_sensors_read(int device, GpuSensors *out);
 
 #ifdef __cplusplus

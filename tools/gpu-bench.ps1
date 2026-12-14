@@ -161,7 +161,7 @@ foreach ($r in $runs) {
   if ($samples.Count -eq 0) {   # no GPU rows (CPU run, or the miner never came up)
     $avg = ($totals | Measure-Object -Average).Average
     [void]$rows.Add(@($r.algo, $r.label, "total (no GPU data)",
-      $(if ($avg) { Format-Hash $avg } else { "no data" }), "-", "-", "-", "-"))
+      $(if ($avg) { Format-Hash $avg } else { "no data" }), "-", "-", "-", "-", "-", "-"))
     continue
   }
   foreach ($slot in ($samples.Keys | Sort-Object)) {
@@ -170,21 +170,27 @@ foreach ($r in $runs) {
     $t = ($l | Where-Object { $_.temp -ge 0 } | Measure-Object -Property temp -Maximum).Maximum
     $w = ($l | Where-Object { $_.power -gt 0 } | Measure-Object -Property power -Average).Average
     $c = ($l | Where-Object { $_.clock -gt 0 } | Measure-Object -Property clock -Average).Average
+    $u = ($l | Where-Object { $_.util -ge 0 } | Measure-Object -Property util -Average).Average
+    $lim = (@($l | ForEach-Object { $_.throttle } | Where-Object { $_ }) | Select-Object -Unique) -join ", "
     $name = "#{0} {1}" -f $slot, ($l[0].name -replace "NVIDIA GeForce ", "")
     [void]$rows.Add(@($r.algo, $r.label, $name,
       $(if ($hr) { Format-Hash $hr } else { "0" }),
       $(if ($w) { "{0:N0} W" -f $w } else { "-" }),
       $(if ($hr -and $w) { (Format-Hash ($hr / $w)) + "/W" } else { "-" }),
       $(if ($t -ne $null) { "{0} C" -f $t } else { "-" }),
-      $(if ($c) { "{0:N0} MHz" -f $c } else { "-" })))
+      $(if ($c) { "{0:N0} MHz" -f $c } else { "-" }),
+      $(if ($u -ne $null) { "{0:N0} %" -f $u } else { "-" }),
+      $(if ($lim) { $lim } else { "-" })))
   }
 }
 
 W "## Hashrate"
 W ""
-W "| Algo | Variant | GPU | Hashrate | Power | Per watt | Max temp | SM clock |"
-W "|---|---|---|---:|---:|---:|---:|---:|"
+W "| Algo | Variant | GPU | Hashrate | Power | Per watt | Max temp | SM clock | GPU load | Limited by |"
+W "|---|---|---|---:|---:|---:|---:|---:|---:|---|"
 foreach ($row in $rows) { W ("| " + ($row -join " | ") + " |") }
+W ""
+W "GPU load is the share of time a kernel was running. Below about 98% the GPU waits on the host between batches; \"Limited by\" shows the power limit or temperature holding the clock down."
 W ""
 W "## Startup picks and warnings"
 W ""

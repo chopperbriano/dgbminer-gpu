@@ -18,7 +18,10 @@ anything ported.
 - [ ] Double-buffered launches for odo, sha256d and scrypt. While the GPU runs
       batch N+1, the CPU checks batch N's nonces. Low priority: batches run
       for tens of ms, and the host gap between them is about 0.1 ms, so the
-      expected gain is about 1%.
+      expected gain is about 1%. Decide from data: the API and
+      tools/gpu-bench.ps1 now report NVML GPU load per GPU; do this only if
+      it reads below about 98% (Windows wake-up latency after a blocking
+      sync is the likely cause if it does).
 - [x] Adaptive batch size per GPU (default; `--gpu-intensity N` turns it
       off). Each launch is timed and the next batch is the power of two that
       takes at most 60 ms. That fills a big card, keeps a small one responsive
