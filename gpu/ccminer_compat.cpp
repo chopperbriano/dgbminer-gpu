@@ -82,8 +82,13 @@ extern "C" int dgb_gpu_check_error(void)
 // the worker can start over. Every allocation on it is gone afterwards.
 extern "C" void dgb_gpu_reset_device(int device_id)
 {
-    if (cudaSetDevice(device_id) == cudaSuccess)
+    if (cudaSetDevice(device_id) == cudaSuccess) {
         cudaDeviceReset();
+        // The reset can drop the primary context's flags (driver dependent);
+        // without blocking sync the worker would spin a CPU core at 100%
+        // after every pause/resume or error recovery.
+        cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
+    }
     cudaGetLastError();
 }
 
