@@ -244,7 +244,7 @@ static char const short_options[] =
 #ifdef HAVE_SYSLOG_H
 	"S"
 #endif
-	"a:b:Bc:CDd:f:hi:K:m:n:N:p:Px:qr:R:s:t:T:o:u:O:V";
+	"a:b:c:CDd:f:hi:m:n:N:p:Pqr:s:t:T:o:u:O:V";
 
 static __declspec(align(64)) struct work g_work /*__attribute__ ((aligned (64)))*/ = {{ 0 }};
 time_t g_work_time = 0;
@@ -2277,10 +2277,6 @@ void parse_arg(int key, char *arg )
 	case 1030: // api-remote
 		opt_api_remote = 1;
 		break;
-	case 'B':  // background
-		opt_background = TRUE;
-		use_colors = FALSE;
-		break;
 	case 'c': {  // config
 		json_error_t err;
 		json_t *config;
@@ -2465,13 +2461,6 @@ void parse_arg(int key, char *arg )
 		rpc_pass = strdup(++p);
 		strhide(p);
 		break;
-	case 'x':  // proxy (no longer supported; accepted for old configs)
-		applog( LOG_WARNING, "--proxy is not supported and is ignored" );
-		break;
-	case 1001:  // cert
-		free(opt_cert);
-		opt_cert = strdup(arg);
-		break;
 #ifdef USE_CUDA
 	case 1100:  // --no-gpu
 		gpu_set_disabled(1);
@@ -2527,21 +2516,11 @@ void parse_arg(int key, char *arg )
 	case 1002:  // no-color
 		use_colors = FALSE;
 		break;
-	case 1003:  // no-longpoll
-		want_longpoll = FALSE;
-		break;
 	case 1005:  // benchmark
 		opt_benchmark = TRUE;
 		want_longpoll = FALSE;
 		want_stratum = FALSE;
 		have_stratum = FALSE;
-		break;
-	case 1006:  // cputest
-//		print_hash_tests();
-		exit(0);
-	case 1007:  // no-stratum
-		want_stratum = FALSE;
-		opt_extranonce = FALSE;
 		break;
 	case 1008:  // time-limit
 		opt_time_limit = atoi(arg);
@@ -2549,28 +2528,8 @@ void parse_arg(int key, char *arg )
 	case 1009:  // no-redirect
 		opt_redirect = FALSE;
 		break;
-	case 1010:  // no-getwork
-		allow_getwork = FALSE;
-		break;
-	case 1011:  // no-gbt
-		have_gbt = FALSE;
-		break;
 	case 1012:  // no-extranonce
 		opt_extranonce = FALSE;
-		break;
-   case 1014:   // hash-meter
-      opt_hash_meter = TRUE;
-      break;
-   case 1016:			/* --coinbase-addr */
-      if ( arg ) coinbase_address = strdup( arg );
-		break;
-	case 1015:			/* --coinbase-sig */
-		if ( strlen( arg ) + 1 > sizeof(coinbase_sig) )
-      {
-			fprintf( stderr, "coinbase signature too long\n" );
-			show_usage_and_exit( 1 );
-		}
-		strcpy( coinbase_sig, arg );
 		break;
 	case 'f':
 		d = atof(arg);
@@ -2584,64 +2543,14 @@ void parse_arg(int key, char *arg )
 			show_usage_and_exit(1);
 		opt_diff_factor = 1.0/d;
 		break;
-#ifdef HAVE_SYSLOG_H
-	case 'S':  // syslog
-		use_syslog = TRUE;
-		use_colors = FALSE;
-		break;
-#endif
-	case 1020:  // cpu-affinity
-      p = strstr( arg, "0x" );
-      opt_affinity = p ? strtoull( p, NULL, 16 )
-                       : atoll( arg );
-      break;
-	case 1021:  // cpu-priority
-		v = atoi(arg);
-      applog(LOG_NOTICE,"--cpu-priority is deprecated and will be removed from a future release");
-      if (v < 0 || v > 5)	/* sanity check */
-			show_usage_and_exit(1);
-		opt_priority = v;
-		break;
    case 'N':    // N parameter for various scrypt algos
       d = atoi( arg );
       opt_param_n = d;
       break;    
-   case 'R':   // R parameter for various scrypt algos
-      d = atoi( arg );
-      opt_param_r = d;
-      break;
-   case 'K':    // Client key for various algos
-      free( opt_param_key );
-      opt_param_key = strdup( arg );
-      break;
-   case 1060: // max-temp
-		d = atof(arg);
-		opt_max_temp = d;
-		break;
 	case 1061: // max-diff
 		d = atof(arg);
 		opt_max_diff = d;
 		break;
-	case 1062: // max-rate
-		d = atof(arg);
-		p = strstr(arg, "K");
-		if (p) d *= 1e3;
-		p = strstr(arg, "M");
-		if (p) d *= 1e6;
-		p = strstr(arg, "G");
-		if (p) d *= 1e9;
-		opt_max_rate = d;
-		break;
-	case 1024:
-		opt_randomize = TRUE;
-      applog(LOG_NOTICE,"--randomize is deprecated and will be removed from a future release");
-      break;
-   case 1027:  // data-file
-      opt_data_file = strdup( arg );
-      break;
-   case 1028:  // verify
-      opt_verify = TRUE;
-      break;
    case 1029:  // stratum-keepalive
       opt_stratum_keepalive = TRUE;
       break;
