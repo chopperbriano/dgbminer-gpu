@@ -115,6 +115,10 @@ int opt_timeout = 300;
 // saturation up to a per-card knee (~21 on big cards), then it plateaus and
 // starts blocking the desktop compositor if that GPU drives a display.
 int opt_gpu_intensity = 21;
+// Per-GPU intensities from "--gpu-intensity 21,20,22" (slot order, as in -d).
+// GPUs past the end of the list use the last value given.
+static int gpu_intensity_list[16];
+static int gpu_intensity_count = 0;
 // Testnet consensus differences (odo key interval 1 day instead of 10).
 int opt_testnet = 0;
 // --dry-run: print the resolved connection settings and exit.
@@ -2249,6 +2253,45 @@ static void stratum_gen_work( struct stratum_ctx *sctx, struct work *g_work )
     } // !quiet
 }
 
+#ifdef USE_CUDA
+// Every 60 s (driven by worker 0): one line per group of 4 GPUs with each
+// GPU's hashrate, plus the total, so a weak or idle card stands out.
+static void gpu_log_hashrates( void )
+{
+   static time_t last = 0;
+   const time_t now = time( NULL );
+   const int n = opt_n_threads;
+   if ( gpu_is_disabled() || n < 2 ) return;
+   if ( last == 0 ) { last = now; return; }
+   if ( now - last < 60 ) return;
+   last = now;
+
+   double hr[16], total = 0.;
+   pthread_mutex_lock( &stats_lock );
+   for ( int i = 0; i < n && i < 16; i++ ) { hr[i] = thr_hashrates[i]; total += hr[i]; }
+   pthread_mutex_unlock( &stats_lock );
+
+   char line[256];
+   int len = 0;
+   for ( int i = 0; i < n && i < 16; i++ )
+   {
+      double v = hr[i];
+      char units[2] = { 0, 0 };
+      scale_hash_for_display( &v, units );
+      len += snprintf( line + len, sizeof(line) - len, "%sGPU%d %.2f %sH/s",
+                       len ? "  " : "", gpu_device_for_thread( i ), v, units );
+      if ( ( i % 4 ) == 3 || i == n - 1 )
+      {
+         applog( LOG_INFO, "%s", line );
+         len = 0;
+      }
+   }
+   char units[2] = { 0, 0 };
+   scale_hash_for_display( &total, units );
+   applog( LOG_INFO, "All %d GPUs: %.2f %sH/s", n, total, units );
+}
+#endif
+
 static void *miner_thread( void *userdata )
 {
    struct __declspec(align(64)) work work /*__attribute__ ((aligned (64))) */;
@@ -2483,6 +2526,10 @@ static void *miner_thread( void *userdata )
              pthread_rwlock_unlock( &g_work_lock );
           }
        }
+
+#ifdef USE_CUDA
+       if ( thr_id == 0 ) gpu_log_hashrates();
+#endif
 
        // display hashrate
        if ( unlikely( opt_hash_meter ) )
@@ -3413,12 +3460,23 @@ void parse_arg(int key, char *arg )
 	case 1104:  // --testnet
 		opt_testnet = 1;
 		break;
-	case 1103:  // --gpu-intensity: log2 of GPU batch size (nonces/scan)
-		v = atoi(arg);
-		if (v < 8 || v > 26) /* 256 .. 64M nonces/scan */
-			show_usage_and_exit(1);
-		opt_gpu_intensity = v;
+	case 1103: { // --gpu-intensity N or N,N,... (one per GPU, -d order)
+		char buf[128], *tok, *end;
+		snprintf( buf, sizeof(buf), "%s", arg );
+		gpu_intensity_count = 0;
+		for ( tok = strtok( buf, "," ); tok; tok = strtok( NULL, "," ) )
+		{
+			v = (int)strtol( tok, &end, 10 );
+			if ( end == tok || *end || v < 8 || v > 26 || gpu_intensity_count >= 16 )
+			{
+				fprintf( stderr, "--gpu-intensity: values must be 8-26: '%s'\n", arg );
+				exit( 1 );
+			}
+			gpu_intensity_list[ gpu_intensity_count++ ] = v;
+		}
+		if ( gpu_intensity_count ) opt_gpu_intensity = gpu_intensity_list[0];
 		break;
+	}
 	case 't':  // threads
 		v = atoi(arg);
 		if (v < 0 || v > 9999) /* sanity check */
@@ -3544,21 +3602,41 @@ void parse_arg(int key, char *arg )
 #endif
 	case 1101:   // --odo-test (kept as an alias of --selftest)
 	case 1105: { // --selftest: check every algo's GPU code against the CPU, then exit
+		// Host checks run once; device checks run on every selected GPU
+		// (all detected GPUs, or the -d list if -d comes before --selftest).
 		extern int dgb_odo_selftest(void);
-		extern int dgb_sha256d_selftest(void);
-		extern int dgb_ccminer_algos_selftest(void);
-		extern int dgb_scrypt_selftest(void);
 		int failures = 0;
-#ifdef USE_CUDA
-		int n = 0;
-		gpu_enumerate_devices(&n);
-#endif
 		fprintf(stdout, "=== dgbminergpu self-test ===\n");
 		failures += dgb_odo_selftest();
 #ifdef USE_CUDA
+		extern int dgb_sha256d_selftest(void);
+		extern int dgb_scrypt_selftest(void);
+		extern int dgb_odo_selftest_device(int, int);
+		extern int dgb_sha256d_selftest_device(int, int);
+		extern int dgb_scrypt_selftest_device(int, int);
+		extern int dgb_ccminer_algos_selftest_device(int, int);
 		failures += dgb_sha256d_selftest();
 		failures += dgb_scrypt_selftest();
-		failures += dgb_ccminer_algos_selftest();
+
+		const int ngpu = gpu_is_disabled() ? 0 : gpu_active_count();
+		ccminer_compat_sync(0, 0, 0, 1, 0);   // device_map for ccminer kernels
+		if (ngpu == 0)
+			fprintf(stdout, "--- no usable CUDA device: device checks skipped ---\n");
+		for (int k = 0; k < ngpu; k++) {
+			char name[128] = "?";
+			int smaj = 0, smin = 0, mem = 0;
+			gpu_get_info(k, name, sizeof(name), &smaj, &smin, &mem);
+			const int dev = gpu_device_for_thread(k);
+			fprintf(stdout, "--- GPU #%d: %s (SM %d.%d, %d MB) ---\n",
+			        dev, name, smaj, smin, mem);
+			int f = 0;
+			f += dgb_odo_selftest_device(k, dev);
+			f += dgb_sha256d_selftest_device(k, dev);
+			f += dgb_scrypt_selftest_device(k, dev);
+			f += dgb_ccminer_algos_selftest_device(k, dev);
+			fprintf(stdout, "  GPU #%d: %s\n", dev, f ? "FAILED" : "all OK");
+			failures += f;
+		}
 #endif
 		fprintf(stdout, "=== %s ===\n", failures ? "FAILED" : "ALL PASSED");
 		exit(failures ? 1 : 0);
@@ -3776,126 +3854,60 @@ static void parse_cmdline(int argc, char *argv[])
    }
 }
 
-// --- Short-form defaults ---------------------------------------------------
-// Reads rpcuser / rpcpassword / rpcport / datadir from digibyte.conf. Keys at
-// top level apply to both networks; [main] or [test] sections override.
-static void read_node_conf( const char *conf, int testnet, char *user, char *pass,
-                            int *port, char *datadir, size_t len )
+// Intensity (log2 batch size) for the GPU worker in slot thr_id.
+int gpu_intensity_for( int thr_id )
 {
-   FILE *f = fopen( conf, "r" );
-   if ( !f ) return;
-   char line[512];
-   int section_ok = 1;   // top level
-   while ( fgets( line, sizeof(line), f ) )
-   {
-      char *s = line;
-      while ( *s == ' ' || *s == '\t' ) s++;
-      s[ strcspn( s, "\r\n" ) ] = '\0';
-      if ( *s == '#' || *s == '\0' ) continue;
-      if ( *s == '[' )
-      {
-         section_ok = testnet ? !strncmp( s, "[test]", 6 ) : !strncmp( s, "[main]", 6 );
-         continue;
-      }
-      if ( !section_ok ) continue;
-      char *eq = strchr( s, '=' );
-      if ( !eq ) continue;
-      *eq = '\0';
-      const char *k = s, *v = eq + 1;
-      if      ( !strcmp( k, "rpcuser" ) )     snprintf( user, len, "%s", v );
-      else if ( !strcmp( k, "rpcpassword" ) ) snprintf( pass, len, "%s", v );
-      else if ( !strcmp( k, "rpcport" ) )     *port = atoi( v );
-      else if ( !strcmp( k, "datadir" ) )     snprintf( datadir, len, "%s", v );
-   }
-   fclose( f );
+   if ( gpu_intensity_count == 0 ) return opt_gpu_intensity;
+   if ( thr_id < 0 ) thr_id = 0;
+   if ( thr_id >= gpu_intensity_count ) thr_id = gpu_intensity_count - 1;
+   return gpu_intensity_list[ thr_id ];
 }
 
-// Reads "user:password" from the node's .cookie file. Returns 1 if found.
-static int read_node_cookie( const char *datadir, int testnet, char *userpass, size_t len )
+// A GPU worker that cannot continue (init or kernel failure, e.g. a lost
+// device): log once, then back off so the thread neither spins nor floods
+// the log. The other GPUs keep mining.
+void gpu_worker_failed( int thr_id, const char *what )
 {
-   const char *sub[] = { "", "testnet4", "testnet3" };
-   for ( int i = testnet ? 1 : 0; i < (testnet ? 3 : 1); i++ )
+   static int logged[16];
+   if ( thr_id >= 0 && thr_id < 16 && !logged[thr_id] )
    {
-      char path[1024];
-      snprintf( path, sizeof(path), "%s%s%s%s.cookie", datadir,
-                *sub[i] ? "/" : "", sub[i], "/" );
-      FILE *f = fopen( path, "r" );
-      if ( !f ) continue;
-      int ok = fgets( userpass, (int)len, f ) != NULL;
-      fclose( f );
-      if ( ok )
-      {
-         userpass[ strcspn( userpass, "\r\n" ) ] = '\0';
-         if ( strchr( userpass, ':' ) ) return 1;
-      }
+      logged[thr_id] = 1;
+      applog( LOG_ERR, "GPU #%d: %s. This GPU is now idle; the others keep mining.",
+              thr_id, what );
    }
-   return 0;
+   sleep( 5 );
 }
 
-// "dgbminergpu <algo> <address>": solo mine to <address> through the local
-// node; with --pool/-o stratum URL: pool mine with <address> as the worker.
+// Short form "dgbminergpu <algo> <address> --pool URL": the address is the
+// pool username (pools accept ADDRESS or ADDRESS.worker), password "x".
+// Only stratum pools are supported; there is no solo/getblocktemplate mode.
 static void apply_simple_mode( void )
 {
-   if ( !opt_payout_addr ) return;
-
-   if ( short_url && have_stratum )
-   {
-      if ( !rpc_userpass && !*rpc_user )
-      {
-         free( rpc_user );
-         rpc_user = strdup( opt_payout_addr );
-      }
-      if ( !rpc_userpass && !*rpc_pass )
-      {
-         free( rpc_pass );
-         rpc_pass = strdup( "x" );
-      }
-      return;
-   }
-
-   // Solo: getblocktemplate from a DigiByte node.
-   char datadir[512] = "", user[256] = "", pass[256] = "", conf[600];
-   int port = opt_testnet ? 14023 : 14022;
-#ifdef WIN32
-   const char *appdata = getenv( "APPDATA" );
-   if ( appdata ) snprintf( datadir, sizeof(datadir), "%s/DigiByte", appdata );
-#else
-   const char *home = getenv( "HOME" );
-   if ( home ) snprintf( datadir, sizeof(datadir), "%s/.digibyte", home );
-#endif
-   snprintf( conf, sizeof(conf), "%s/digibyte.conf", datadir );
-   read_node_conf( conf, opt_testnet, user, pass, &port, datadir, sizeof(user) );
-
-   if ( !rpc_userpass && !*rpc_user )
-   {
-      char cookie[512];
-      if ( *user )
-      {
-         free( rpc_user ); rpc_user = strdup( user );
-         free( rpc_pass ); rpc_pass = strdup( pass );
-      }
-      else if ( read_node_cookie( datadir, opt_testnet, cookie, sizeof(cookie) ) )
-      {
-         free( rpc_userpass );
-         rpc_userpass = strdup( cookie );
-      }
-      else
-         applog( LOG_WARNING, "No RPC credentials found in %s or a .cookie file; "
-                 "pass -O user:pass", conf );
-   }
+   if ( opt_benchmark ) return;
 
    if ( !short_url )
    {
-      static char url[64];
-      snprintf( url, sizeof(url), "http://127.0.0.1:%d/", port );
-      parse_arg( 'o', url );
+      fprintf( stderr, "A pool URL is required, e.g. "
+               "--pool stratum+tcp://host:port\n" );
+      show_usage_and_exit( 1 );
    }
-   allow_getwork  = FALSE;   // --no-getwork
-   want_stratum   = FALSE;   // --no-stratum
-   opt_extranonce = FALSE;
-   if ( !coinbase_address ) coinbase_address = strdup( opt_payout_addr );
-   applog( LOG_INFO, "Solo mining %s to %s via %s", algo_names[opt_algo],
-           coinbase_address, rpc_url );
+   if ( !have_stratum )
+   {
+      fprintf( stderr, "Only stratum pools are supported (stratum+tcp:// or "
+               "stratum+ssl://); solo mining against a node is not: %s\n", rpc_url );
+      exit( 1 );
+   }
+   if ( !opt_payout_addr ) return;
+   if ( !rpc_userpass && !*rpc_user )
+   {
+      free( rpc_user );
+      rpc_user = strdup( opt_payout_addr );
+   }
+   if ( !rpc_userpass && !*rpc_pass )
+   {
+      free( rpc_pass );
+      rpc_pass = strdup( "x" );
+   }
 }
 
 #ifndef WIN32
@@ -4664,13 +4676,8 @@ int main(int argc, char *argv[])
       const char *colon = strchr( up, ':' );
       printf( "algo:      %s\n", algo_names[opt_algo] );
       printf( "url:       %s\n", rpc_url ? rpc_url : "(none)" );
-      printf( "mode:      %s\n", !rpc_url ? "-" : have_stratum ? "stratum pool"
-                                 : "solo (getblocktemplate)" );
       printf( "user:      %.*s\n", colon ? (int)(colon - up) : (int)strlen(up), up );
       printf( "password:  %s\n", colon && colon[1] ? "(set)" : "(empty)" );
-      printf( "coinbase:  %s\n", coinbase_address ? coinbase_address : "(none)" );
-      printf( "getwork:   %s, stratum ext: %s\n", allow_getwork ? "on" : "off",
-              want_stratum ? "on" : "off" );
       printf( "network:   %s\n", opt_testnet ? "testnet" : "mainnet" );
       fflush( stdout );
       exit( 0 );

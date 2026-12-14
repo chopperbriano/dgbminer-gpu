@@ -57,7 +57,16 @@ extern "C" int gpu_enumerate_devices(int *count)
     populate_device_sm_table();
     for (int i = 0; i < n; i++) {
         g_gpu_device_map[i] = i;
+        // Block (sleep) in CUDA sync calls instead of spin-waiting. With
+        // the default spin, every GPU worker pins a CPU core at 100%,
+        // which starves the stratum thread on rigs with many GPUs and a
+        // small CPU. Batches are several ms long, so the wake-up latency
+        // is negligible. Must happen before a context exists on the device.
+        if (cudaSetDevice(i) == cudaSuccess)
+            cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
+        cudaGetLastError();
     }
+    if (n > 0) cudaSetDevice(0);
     g_gpu_active = n;
     g_gpu_total  = n;
     if (count) *count = n;
@@ -103,16 +112,30 @@ extern "C" int gpu_parse_device_list(const char *sel)
     strncpy(buf, sel, sizeof(buf) - 1);
     buf[sizeof(buf) - 1] = '\0';
 
+    int map[DGB_MAX_GPUS];
     char *tok = strtok(buf, ",");
-    while (tok && count < DGB_MAX_GPUS) {
+    while (tok) {
         char *end = NULL;
         long idx = strtol(tok, &end, 10);
-        if (end == tok || idx < 0 || idx >= DGB_MAX_GPUS) {
+        if (end == tok || *end || idx < 0 || idx >= DGB_MAX_GPUS || count >= DGB_MAX_GPUS) {
+            fprintf(stderr, "-d: invalid device '%s'\n", tok);
             return -1;
         }
-        g_gpu_device_map[count++] = (int)idx;
+        if (g_gpu_total > 0 && idx >= g_gpu_total) {
+            fprintf(stderr, "-d: device %ld does not exist (%d detected: 0..%d)\n",
+                    idx, g_gpu_total, g_gpu_total - 1);
+            return -1;
+        }
+        for (int k = 0; k < count; k++) {
+            if (map[k] == (int)idx) {
+                fprintf(stderr, "-d: device %ld listed twice\n", idx);
+                return -1;
+            }
+        }
+        map[count++] = (int)idx;
         tok = strtok(NULL, ",");
     }
+    for (int k = 0; k < count; k++) g_gpu_device_map[k] = map[k];
     g_gpu_active = count;
 
 #ifdef USE_CUDA

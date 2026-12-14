@@ -109,57 +109,65 @@ int dgb_odo_selftest(void)
         failures += (match != N);
     }
 
-    // 4. On-device checks.
-    if (dgb_odo_gpu_init(0, 0) != 0) {
-        fprintf(stdout, "[4] no usable CUDA device: device checks skipped\n");
-    } else {
-        const uint32_t key = 1765584000u;
-        uint32_t hdr[20];
-        for (int i = 0; i < 20; i++) hdr[i] = rng();
-        dgb_odo_build_tables(&tables_a, key);
-        dgb_odo_gpu_set_tables(0, &tables_a);
-        dgb_odo_gpu_set_header(hdr);
-
-        int dev_ok = 1;
-        for (uint32_t nonce = 0; nonce < 4; nonce++) {
-            uint32_t h[20], cpu_h[8], gpu_h[8];
-            memcpy(h, hdr, sizeof(h));
-            h[19] = odo_t_swab(nonce * 0x01010101u + 7);
-            odo_hash_80_cpu(key, h, cpu_h);
-            if (dgb_odo_gpu_hash_one(0, nonce * 0x01010101u + 7, gpu_h) != 0 ||
-                memcmp(cpu_h, gpu_h, sizeof(cpu_h)) != 0) {
-                dev_ok = 0;
-                print_hash("cpu:", cpu_h);
-                print_hash("gpu:", gpu_h);
-            }
-        }
-        fprintf(stdout, "[4a] device hash vs CPU: %s\n", dev_ok ? "OK" : "FAIL");
-        failures += !dev_ok;
-
-        // Easy target: about 1 hit per 4096 nonces.
-        uint32_t target[8];
-        for (int i = 0; i < 7; i++) target[i] = 0xffffffffu;
-        target[7] = 0x000fffffu;
-        dgb_odo_gpu_set_target(target);
-        uint32_t found[8];
-        int nf = dgb_odo_gpu_scan(0, 1u << 16, 1000u, found, 8);
-        int good = 0;
-        for (int k = 0; k < nf; k++) {
-            uint32_t h[20], vh[8];
-            memcpy(h, hdr, sizeof(h));
-            h[19] = odo_t_swab(found[k]);
-            odo_hash_80_cpu(key, h, vh);
-            good += hash_le_target(vh, target);
-        }
-        int scan_ok = nf > 0 && good == nf;
-        fprintf(stdout, "[4b] mining kernel: %d nonces returned, %d pass CPU check  %s\n",
-                nf, good, scan_ok ? "OK" : "FAIL");
-        failures += !scan_ok;
-        dgb_odo_gpu_free(0);
-    }
 #else
-    fprintf(stdout, "[3,4] CUDA not built in: GPU checks skipped\n");
+    fprintf(stdout, "[3] CUDA not built in: GPU checks skipped\n");
 #endif
 
     return failures;
 }
+
+#ifdef USE_CUDA
+// Device checks for GPU slot thr (CUDA device dev). Returns failures.
+int dgb_odo_selftest_device(int thr, int dev)
+{
+    int failures = 0;
+    if (dgb_odo_gpu_init(thr, dev) != 0) {
+        fprintf(stdout, "  odo:     init FAIL\n");
+        return 1;
+    }
+    const uint32_t key = 1765584000u;
+    uint32_t hdr[20];
+    for (int i = 0; i < 20; i++) hdr[i] = rng();
+    dgb_odo_build_tables(&tables_a, key);
+    dgb_odo_gpu_set_tables(thr, &tables_a);
+    dgb_odo_gpu_set_header(hdr);
+
+    int dev_ok = 1;
+    for (uint32_t nonce = 0; nonce < 4; nonce++) {
+        uint32_t h[20], cpu_h[8], gpu_h[8];
+        memcpy(h, hdr, sizeof(h));
+        h[19] = odo_t_swab(nonce * 0x01010101u + 7);
+        odo_hash_80_cpu(key, h, cpu_h);
+        if (dgb_odo_gpu_hash_one(thr, nonce * 0x01010101u + 7, gpu_h) != 0 ||
+            memcmp(cpu_h, gpu_h, sizeof(cpu_h)) != 0) {
+            dev_ok = 0;
+            print_hash("cpu:", cpu_h);
+            print_hash("gpu:", gpu_h);
+        }
+    }
+    fprintf(stdout, "  odo:     device hash vs CPU: %s\n", dev_ok ? "OK" : "FAIL");
+    failures += !dev_ok;
+
+    // Easy target: about 1 hit per 4096 nonces.
+    uint32_t target[8];
+    for (int i = 0; i < 7; i++) target[i] = 0xffffffffu;
+    target[7] = 0x000fffffu;
+    dgb_odo_gpu_set_target(target);
+    uint32_t found[8];
+    int nf = dgb_odo_gpu_scan(thr, 1u << 16, 1000u, found, 8);
+    int good = 0;
+    for (int k = 0; k < nf; k++) {
+        uint32_t h[20], vh[8];
+        memcpy(h, hdr, sizeof(h));
+        h[19] = odo_t_swab(found[k]);
+        odo_hash_80_cpu(key, h, vh);
+        good += hash_le_target(vh, target);
+    }
+    int scan_ok = nf > 0 && good == nf;
+    fprintf(stdout, "  odo:     mining kernel: %d nonces returned, %d pass CPU check  %s\n",
+            nf, good, scan_ok ? "OK" : "FAIL");
+    failures += !scan_ok;
+    dgb_odo_gpu_free(thr);
+    return failures;
+}
+#endif

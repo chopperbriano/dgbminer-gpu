@@ -1,4 +1,4 @@
-// --selftest device checks for skein and qubit (ccminer kernels, so there is
+// --selftest device checks for skein and qubit (per GPU) (ccminer kernels, so there is
 // no host emulation: these need a CUDA device). Each scans with an easy
 // target and re-hashes every returned nonce with the CPU reference.
 
@@ -36,6 +36,8 @@ static int below(const uint32_t h[8], const uint32_t t[8])
 typedef uint32_t (*scan_fn)(uint32_t throughput, uint32_t start, uint32_t *sec);
 typedef void     (*cpu_fn)(uint32_t out[8], const uint32_t hdr[20]);
 
+static int g_thr = 0;   // GPU slot under test
+
 static int run_scan(const char *name, scan_fn scan, cpu_fn cpu, uint32_t hdr[20],
                     const uint32_t target[8], uint32_t batch, int batches)
 {
@@ -55,7 +57,7 @@ static int run_scan(const char *name, scan_fn scan, cpu_fn cpu, uint32_t hdr[20]
         }
     }
     int ok = returned > 0 && good == returned;
-    fprintf(stdout, "[dev] %s: %d nonces returned, %d pass CPU check  %s\n",
+    fprintf(stdout, "  %-8s mining kernel: %d nonces returned, %d pass CPU check  %s\n",
             name, returned, good, ok ? "OK" : "FAIL");
     return !ok;
 }
@@ -66,45 +68,46 @@ static uint32_t skein_scan(uint32_t t, uint32_t s, uint32_t *sec)
 {
     // target64 = top 8 bytes of the target (words 6..7)
     const uint64_t target64 = ((uint64_t)0x000fffffu << 32) | 0xffffffffu;
-    return dgb_skein_gpu_scan(0, t, s, target64, sec);
+    return dgb_skein_gpu_scan(g_thr, t, s, target64, sec);
 }
 static void skein_cpu(uint32_t out[8], const uint32_t hdr[20]) { skein_verify_cpu_pub(out, hdr); }
 
 // --- qubit ---
 static uint32_t qubit_scan(uint32_t t, uint32_t s, uint32_t *sec)
 {
-    return dgb_qubit_gpu_scan(0, t, s, sec);
+    return dgb_qubit_gpu_scan(g_thr, t, s, sec);
 }
 static void qubit_cpu(uint32_t out[8], const uint32_t hdr[20]) { qubit_hash(out, hdr); }
 
-int dgb_ccminer_algos_selftest(void)
+// Device checks for GPU slot thr (CUDA device dev). Returns failures.
+int dgb_ccminer_algos_selftest_device(int thr, int dev)
 {
     int failures = 0;
     uint32_t hdr[20], target[8];
     for (int i = 0; i < 7; i++) target[i] = 0xffffffffu;
     target[7] = 0x000fffffu;   // ~1 hit per 4096 nonces
-
-    fprintf(stdout, "--- skein / qubit (device only) ---\n");
+    g_thr = thr;
 
     const uint32_t batch = 1u << 14;
-    if (dgb_skein_gpu_init(0, 0, batch) != 0) {
-        fprintf(stdout, "[dev] no usable CUDA device: skein/qubit checks skipped\n");
-        return 0;
-    }
-    for (int i = 0; i < 20; i++) hdr[i] = grng();
-    dgb_skein_gpu_set_block_80(0, hdr);
-    dgb_skein_gpu_set_target(0, target);
-    failures += run_scan("skein", skein_scan, skein_cpu, hdr, target, batch, 8);
-    dgb_skein_gpu_free(0);
-
-    if (dgb_qubit_gpu_init(0, 0, batch) == 0) {
+    if (dgb_skein_gpu_init(thr, dev, batch) == 0) {
         for (int i = 0; i < 20; i++) hdr[i] = grng();
-        dgb_qubit_gpu_set_block_80(0, hdr);
-        dgb_qubit_gpu_set_target(0, target);
-        failures += run_scan("qubit", qubit_scan, qubit_cpu, hdr, target, batch, 8);
-        dgb_qubit_gpu_free(0);
+        dgb_skein_gpu_set_block_80(thr, hdr);
+        dgb_skein_gpu_set_target(thr, target);
+        failures += run_scan("skein:", skein_scan, skein_cpu, hdr, target, batch, 8);
+        dgb_skein_gpu_free(thr);
     } else {
-        fprintf(stdout, "[dev] qubit init failed  FAIL\n");
+        fprintf(stdout, "  skein:   init FAIL\n");
+        failures++;
+    }
+
+    if (dgb_qubit_gpu_init(thr, dev, batch) == 0) {
+        for (int i = 0; i < 20; i++) hdr[i] = grng();
+        dgb_qubit_gpu_set_block_80(thr, hdr);
+        dgb_qubit_gpu_set_target(thr, target);
+        failures += run_scan("qubit:", qubit_scan, qubit_cpu, hdr, target, batch, 8);
+        dgb_qubit_gpu_free(thr);
+    } else {
+        fprintf(stdout, "  qubit:   init FAIL\n");
         failures++;
     }
     return failures;

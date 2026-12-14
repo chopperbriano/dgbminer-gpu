@@ -298,6 +298,8 @@ extern BOOL opt_quiet;
 extern BOOL opt_redirect;
 extern int opt_timeout;
 extern int opt_gpu_intensity;
+int  gpu_intensity_for( int thr_id );
+void gpu_worker_failed( int thr_id, const char *what );
 extern int opt_testnet;
 extern BOOL want_longpoll;
 extern BOOL have_longpoll;
@@ -643,14 +645,15 @@ const char* algo_name( enum algos a );
 
 
 static char const usage[] = "\
-Usage: dgbminergpuwindows ALGO ADDRESS [--pool URL] [OPTIONS]\n\
+Usage: dgbminergpuwindows ALGO ADDRESS --pool URL [OPTIONS]\n\
 \n\
-  dgbminergpuwindows odo dgb1q...           solo: local node, all GPUs; RPC\n\
-                                            login read from digibyte.conf\n\
   dgbminergpuwindows odo dgb1q... --pool stratum+tcp://host:port\n\
-                                            pool: ADDRESS is the worker name\n\
 \n\
-  ALGO: sha256d, scrypt, skein, qubit, odo\n\
+  ALGO:     sha256d, scrypt, skein, qubit, odo\n\
+  ADDRESS:  your DigiByte address, used as the pool username\n\
+            (most pools accept ADDRESS.workername)\n\
+  URL:      stratum+tcp://host:port or stratum+ssl://host:port\n\
+            (solo mining against a local node is not supported)\n\
 \n\
 Options:\n\
       --pool=URL        stratum pool URL (same as -o)\n\
@@ -663,7 +666,7 @@ Options:\n\
                          (5) odo           odocrypt\n\
   -N, --param-n=N       N parameter for scrypt\n\
   -R, --param-r=N       R parameter for scrypt\n\
-  -o, --url=URL         URL of mining server\n\
+  -o, --url=URL         stratum pool URL\n\
   -O, --userpass=U:P    username:password pair for mining server\n\
   -u, --user=USERNAME   username for mining server\n\
   -p, --pass=PASSWORD   password for mining server\n\
@@ -680,19 +683,14 @@ Options:\n\
   -f, --diff-factor=N   divide req. difficulty by this factor (std is 1.0)\n\
   -m, --diff-multiplier=N Multiply difficulty by this factor (std is 1.0)\n\
       --hash-meter      display thread hash rates\n\
-      --coinbase-addr=ADDR  payout address for solo mining\n\
-      --coinbase-sig=TEXT  data to insert in the coinbase when possible\n\
-      --no-longpoll     disable long polling support\n\
-      --no-getwork      disable getwork support\n\
-      --no-gbt          disable getblocktemplate support\n\
-      --no-stratum      disable X-Stratum support\n\
       --no-extranonce   disable Stratum extranonce subscribe\n\
       --no-redirect     ignore requests to change the URL of the mining server\n\
   -q, --quiet           reduce log verbosity\n\
       --no-color        disable colored output\n\
       --no-gpu          disable GPU mining (use CPU path for all algos)\n\
   -d, --devices=N[,N..] CUDA device ordinals to use (default: all detected)\n\
-      --gpu-intensity=N GPU batch size = 2^N nonces/scan (8-26, default 21).\n\
+      --gpu-intensity=N[,N..] GPU batch size = 2^N nonces/scan (8-26, default 21).\n\
+                        One value per GPU (in -d order) for mixed rigs.\n\
                         Higher = more hashrate up to a per-card knee; lower it\n\
                         if that GPU drives a display and the screen stutters.\n\
       --testnet         mining DigiByte testnet (odo key changes daily)\n\
@@ -740,8 +738,6 @@ static struct option const options[] = {
         { "benchmark", 0, NULL, 1005 },
         { "cputest", 0, NULL, 1006 },
         { "cert", 1, NULL, 1001 },
-        { "coinbase-addr", 1, NULL, 1016 },
-        { "coinbase-sig", 1, NULL, 1015 },
         { "config", 1, NULL, 'c' },
         { "cpu-affinity", 1, NULL, 1020 },
         { "cpu-priority", 1, NULL, 1021 },
@@ -753,11 +749,7 @@ static struct option const options[] = {
         { "hash-meter", 0, NULL, 1014 },
         { "help", 0, NULL, 'h' },
         { "key", 1, NULL, 'K' },
-        { "no-gbt", 0, NULL, 1011 },
-        { "no-getwork", 0, NULL, 1010 },
-        { "no-longpoll", 0, NULL, 1003 },
         { "no-redirect", 0, NULL, 1009 },
-        { "no-stratum", 0, NULL, 1007 },
         { "no-extranonce", 0, NULL, 1012 },
         { "max-temp", 1, NULL, 1060 },
         { "max-diff", 1, NULL, 1061 },

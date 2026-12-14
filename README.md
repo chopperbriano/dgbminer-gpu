@@ -44,98 +44,63 @@ The resulting `build/dgbminergpuwindows.exe` is a self-contained ~6 MB executabl
 
 ## Mining
 
-```powershell
-# Solo: mine odo to your address through the DigiByte node on this PC, all GPUs
-.\dgbminergpuwindows.exe odo dgb1qYOURADDRESS
+The miner connects to **stratum pools only**. Solo mining against a local
+DigiByte node (getblocktemplate / getwork) is not supported.
 
-# Pool: your address is the worker name
+```powershell
+# All GPUs mine odo on a pool; your address (optionally .worker) is the username
 .\dgbminergpuwindows.exe odo dgb1qYOURADDRESS --pool stratum+tcp://pool.example:3333
+
+# Named worker, only GPUs 0 and 2
+.\dgbminergpuwindows.exe skein dgb1qYOURADDRESS.rig1 --pool stratum+tcp://pool.example:3334 -d 0,2
 ```
 
-`ALGO` is one of `sha256d`, `scrypt`, `skein`, `qubit`, `odo`.
+`ALGO` is one of `sha256d`, `scrypt`, `skein`, `qubit`, `odo`. The password
+defaults to `x` (override with `-p` if your pool uses it for options).
 
-In solo mode the miner fills in everything else:
-
-- node URL `http://127.0.0.1:14022/` (`14023` with `--testnet`), or `rpcport` from `digibyte.conf`
-- RPC login from `rpcuser` / `rpcpassword` in `%APPDATA%\DigiByte\digibyte.conf`
-  (`[main]` / `[test]` sections are honoured), or the node's `.cookie` file
-- getblocktemplate only (`--no-getwork --no-stratum`), paying to your address
-
-Check what it resolved without mining:
+Check what the miner resolved without connecting:
 
 ```powershell
-.\dgbminergpuwindows.exe odo dgb1qYOURADDRESS --dry-run
+.\dgbminergpuwindows.exe odo dgb1qYOURADDRESS --pool stratum+tcp://pool.example:3333 --dry-run
 ```
 
 Useful options:
 
 | Option | Meaning |
 |---|---|
-| `--pool URL` | stratum pool URL (same as `-o`) |
-| `-d 0,2` | use only these GPUs (default: all) |
-| `--gpu-intensity N` | batch size, 2^N nonces per launch (default 21). Lower it if the GPU also drives your display and the desktop stutters. sha256d/skein use N+2, qubit N-1 (capped by free VRAM); scrypt sizes itself from VRAM. |
-| `--testnet` | DigiByte testnet (odo key changes daily instead of every 10 days; RPC port 14023) |
-| `--selftest` | check every algorithm's GPU code against the CPU reference, then exit |
+| `--pool URL` | stratum pool URL (same as `-o`); `stratum+tcp://` or `stratum+tcps://` |
+| `-d 0,2` | use only these GPUs (default: all detected) |
+| `--gpu-intensity N[,N..]` | batch size, 2^N nonces per launch (default 21). Give one value per GPU, in `-d` order, for mixed rigs, e.g. `--gpu-intensity 22,20`. Lower it if a GPU also drives your display and the desktop stutters. sha256d/skein use N+2, qubit N-1 (capped by free VRAM); scrypt sizes itself from VRAM. |
+| `--testnet` | DigiByte testnet (odo key changes daily instead of every 10 days) |
+| `--selftest` | check every algorithm's code on the CPU and on each GPU, then exit |
 | `--no-gpu` | CPU mining |
 
-All the original cpuminer options (`-a`, `-o`, `-O`, `--coinbase-addr`, ...) still work.
+### Multiple GPUs
 
-### Verify a new build on your GPU
+Every detected NVIDIA GPU gets its own mining thread and its own slice of the
+nonce space, so cards never duplicate work. Mixed models are fine; use a
+per-GPU `--gpu-intensity` list to tune each one. GPU threads sleep while their
+kernel runs (blocking sync), so a multi-GPU rig does not burn one CPU core per
+card. Every 60 seconds the log prints each GPU's hashrate and the rig total. If
+one GPU fails (driver error, out of memory) it logs the error and stops; the
+others keep mining.
+
+### Verify a new build on your GPUs
 
 ```powershell
 .\dgbminergpuwindows.exe --selftest
 ```
 
-Every line should end in `OK` and the last line should be `ALL PASSED`. The test
-runs each kernel against an easy target and re-hashes every nonce it returns
-on the CPU.
-
----
-
-## DigiByte node config
-
-Place this in `%APPDATA%\DigiByte\digibyte.conf` (Windows) to let the miner talk to your local node.
-
-### Mainnet
-```ini
-maxconnections=300
-listen=1
-server=1
-algo=sha256d
-#algo=scrypt
-#algo=skein
-#algo=qubit
-#algo=odo
-
-rpcuser=user
-rpcpassword=pass
-rpcallowip=127.0.0.1
-rpcport=14022
-```
-
-### Testnet
-```ini
-maxconnections=300
-testnet=1
-listen=1
-server=1
-algo=sha256d
-
-[test]
-rpcuser=user
-rpcpassword=pass
-rpcallowip=127.0.0.1
-rpcport=14022
-```
-
-> **Security note:** Never use `rpcallowip=0.0.0.0/0` on a machine reachable from the internet. Keep RPC bound to `127.0.0.1` or a LAN subnet.
+The test checks the host-side reference code, then runs every kernel on
+**each** GPU against an easy target and re-hashes every nonce it returns on the
+CPU. Every line should end in `OK` and the last line should be `ALL PASSED`.
 
 ---
 
 ## Config file
 
 Instead of passing everything on the command line, drop the flags into a
-JSON file and point the miner at it with `-c`. An example config is included:
+JSON file and point the miner at it with `-c`:
 
 ```powershell
 .\dgbminergpuwindows.exe -c cpuminer-conf.json
@@ -144,20 +109,19 @@ JSON file and point the miner at it with `-c`. An example config is included:
 Example `cpuminer-conf.json`:
 ```json
 {
-    "algo": "sha256d",
-    "url": "http://127.0.0.1:14022/",
-    "userpass": "user:pass",
-    "coinbase-addr": "dgb1q66lmtmlkswlphp5j7fgvg4nar4y8uf24hvlu89",
-    "no-getwork": true,
-    "no-stratum": true,
-    "threads": 4,
-    "debug": false
+    "algo": "odo",
+    "url": "stratum+tcp://pool.example:3333",
+    "user": "dgb1qYOURADDRESS.rig1",
+    "pass": "x",
+    "devices": "0,1",
+    "gpu-intensity": "21,21"
 }
 ```
 
 Any option key matches the long option name (without the leading `--`).
 
 ---
+
 
 ## Troubleshooting
 

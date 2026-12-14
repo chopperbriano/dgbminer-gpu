@@ -3,6 +3,7 @@
 
 #include "algo-gate-api.h"
 #include "gpu/qubit/qubit_gpu.h"
+#include "gpu/gpu_manager.h"
 
 extern int gpu_device_for_thread(int thr_id);
 
@@ -15,9 +16,9 @@ extern void qubit_hash(void *state, const void *input);
 // Qubit is ~5x heavier per nonce than skein and needs ~1.2 KB of device
 // memory per nonce, so its batch is half of --gpu-intensity's, further
 // capped by free VRAM (dgb_qubit_gpu_fit).
-static uint32_t qubit_want_batch(void)
+static uint32_t qubit_want_batch(int thr_id)
 {
-    int n = opt_gpu_intensity - 1;
+    int n = gpu_intensity_for(thr_id) - 1;
     if (n < 8)  n = 8;
     if (n > 24) n = 24;
     return 1u << n;
@@ -37,13 +38,14 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
 
     if (!g_inited[thr_id]) {
         int device_id = gpu_device_for_thread(thr_id);
+        *hashes_done = 0;
         if (device_id < 0) {
-            *hashes_done = 0;
+            gpu_worker_failed(thr_id, "qubit: no device for this worker");
             return 0;
         }
-        g_batch[thr_id] = dgb_qubit_gpu_fit(device_id, qubit_want_batch());
+        g_batch[thr_id] = dgb_qubit_gpu_fit(device_id, qubit_want_batch(thr_id));
         if (dgb_qubit_gpu_init(thr_id, device_id, g_batch[thr_id]) != 0) {
-            *hashes_done = 0;
+            gpu_worker_failed(thr_id, "qubit init failed");
             return 0;
         }
         g_inited[thr_id] = 1;
@@ -63,6 +65,10 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
 
         uint32_t found[2];
         found[0] = dgb_qubit_gpu_scan(thr_id, throughput, n, &found[1]);
+        if (dgb_gpu_check_error()) {
+            gpu_worker_failed(thr_id, "qubit kernel failed");
+            break;
+        }
 
         for (int k = 0; k < 2; k++) {
             if (found[k] == UINT32_MAX) continue;

@@ -22,9 +22,9 @@ void sha256d_verify_cpu(uint32_t *out, const uint32_t *in80)
 // sha256d is ~60x cheaper per nonce than odo, so it uses a batch 4x
 // (2 intensity steps) larger than --gpu-intensity to keep launch overhead
 // negligible.
-static uint32_t sha256d_batch_size(void)
+static uint32_t sha256d_batch_size(int thr_id)
 {
-    int n = opt_gpu_intensity + 2;
+    int n = gpu_intensity_for(thr_id) + 2;
     if (n < 8)  n = 8;
     if (n > 28) n = 28;
     return 1u << n;
@@ -47,7 +47,7 @@ int scanhash_sha256d_gpu(struct work *work, uint32_t max_nonce,
     if (!g_inited[thr_id]) {
         int device_id = gpu_device_for_thread(thr_id);
         if (device_id < 0 || dgb_sha256d_gpu_init(thr_id, device_id) != 0) {
-            applog(LOG_ERR, "GPU #%d: sha256d init failed", thr_id);
+            gpu_worker_failed(thr_id, "sha256d init failed");
             return 0;
         }
         g_inited[thr_id] = 1;
@@ -58,7 +58,7 @@ int scanhash_sha256d_gpu(struct work *work, uint32_t max_nonce,
         be32enc(&endiandata[i], pdata[i]);
     dgb_sha256d_gpu_set_block_80(thr_id, endiandata, ptarget);
 
-    const uint32_t batch = sha256d_batch_size();
+    const uint32_t batch = sha256d_batch_size(thr_id);
     do {
         uint32_t throughput = batch;
         if ((uint64_t)n + throughput > max_nonce)
@@ -68,7 +68,7 @@ int scanhash_sha256d_gpu(struct work *work, uint32_t max_nonce,
         uint32_t found[8];
         int nfound = dgb_sha256d_gpu_scan(thr_id, throughput, n, found, 8);
         if (nfound < 0) {
-            applog(LOG_ERR, "GPU #%d: sha256d kernel failed", thr_id);
+            gpu_worker_failed(thr_id, "sha256d kernel failed");
             break;
         }
         for (int k = 0; k < nfound; k++) {

@@ -53,6 +53,7 @@ extern "C" int dgb_qubit_gpu_init(int thr_id, int device_id, uint32_t throughput
     x11_echo512_cpu_init(thr_id, throughput);
     cuda_check_cpu_init(thr_id, throughput);
     CUDA_SAFE_CALL(cudaDeviceSynchronize());
+    if (cudaGetLastError() != cudaSuccess) return -1;
     g_init[thr_id] = 1;
     return 0;
 }

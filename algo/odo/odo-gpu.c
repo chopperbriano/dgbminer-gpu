@@ -23,9 +23,9 @@ static uint32_t     g_cur_key[ODO_MAX_THR];
 static int          g_selfcheck_done[ODO_MAX_THR];
 static DgbOdoTables g_tables[ODO_MAX_THR];
 
-static uint32_t odo_batch_size(void)
+static uint32_t odo_batch_size(int thr_id)
 {
-    int n = opt_gpu_intensity;
+    int n = gpu_intensity_for(thr_id);
     if (n < 8)  n = 8;
     if (n > 26) n = 26;
     return 1u << n;
@@ -46,7 +46,7 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
     if (!g_inited[thr_id]) {
         int device_id = gpu_device_for_thread(thr_id);
         if (device_id < 0 || dgb_odo_gpu_init(thr_id, device_id) != 0) {
-            applog(LOG_ERR, "GPU #%d: odo init failed", thr_id);
+            gpu_worker_failed(thr_id, "odo init failed");
             return 0;
         }
         g_inited[thr_id] = 1;
@@ -59,7 +59,10 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
     const uint32_t key = dgb_odo_key(endiandata[17]);
     if (!g_key_valid[thr_id] || g_cur_key[thr_id] != key) {
         dgb_odo_build_tables(&g_tables[thr_id], key);
-        if (dgb_odo_gpu_set_tables(thr_id, &g_tables[thr_id]) != 0) return 0;
+        if (dgb_odo_gpu_set_tables(thr_id, &g_tables[thr_id]) != 0) {
+            gpu_worker_failed(thr_id, "odo table upload failed");
+            return 0;
+        }
         g_cur_key[thr_id] = key;
         g_key_valid[thr_id] = 1;
         g_selfcheck_done[thr_id] = 0;
@@ -83,7 +86,7 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
             applog(LOG_INFO, "GPU #%d: odo key %08x, GPU matches CPU", thr_id, key);
     }
 
-    const uint32_t batch = odo_batch_size();
+    const uint32_t batch = odo_batch_size(thr_id);
     do {
         uint32_t throughput = batch;
         if ((uint64_t)n + throughput > max_nonce)
@@ -93,7 +96,7 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
         uint32_t found[8];
         int nfound = dgb_odo_gpu_scan(thr_id, throughput, n, found, 8);
         if (nfound < 0) {
-            applog(LOG_ERR, "GPU #%d: odo kernel failed", thr_id);
+            gpu_worker_failed(thr_id, "odo kernel failed");
             break;
         }
 

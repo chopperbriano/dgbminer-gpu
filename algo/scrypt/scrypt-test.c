@@ -65,19 +65,25 @@ int dgb_scrypt_selftest(void)
             match, total, match == total ? "OK" : "FAIL");
     failures += (match != total);
 
+    return failures;
+}
+
+// Device checks for GPU slot thr (CUDA device dev). Returns failures.
+int dgb_scrypt_selftest_device(int thr, int dev)
+{
+    int failures = 0;
     char desc[128];
-    if (dgb_scrypt_gpu_init(0, 0, 1024, 1u << 14, desc, sizeof(desc)) != 0) {
-        fprintf(stdout, "[3] no usable CUDA device: device check skipped\n");
-        return failures;
+    if (dgb_scrypt_gpu_init(thr, dev, 1024, 1u << 14, desc, sizeof(desc)) != 0) {
+        fprintf(stdout, "  scrypt:  init FAIL\n");
+        return 1;
     }
-    fprintf(stdout, "[3] device: %s\n", desc);
     uint32_t hdr[20], target[8];
     for (int i = 0; i < 20; i++) hdr[i] = srng();
     for (int i = 0; i < 7; i++) target[i] = 0xffffffffu;
     target[7] = 0x00ffffffu;   // ~1 hit per 256 hashes
-    dgb_scrypt_gpu_set_block_80(0, hdr, target);
+    dgb_scrypt_gpu_set_block_80(thr, hdr, target);
     uint32_t found[8];
-    int nf = dgb_scrypt_gpu_scan(0, dgb_scrypt_gpu_batch(0), 777u, found, 8);
+    int nf = dgb_scrypt_gpu_scan(thr, dgb_scrypt_gpu_batch(thr), 777u, found, 8);
     int good = 0;
     for (int k = 0; k < nf; k++) {
         uint32_t vh[8];
@@ -86,9 +92,9 @@ int dgb_scrypt_selftest(void)
         good += (vh[7] <= target[7]);
     }
     int ok = nf > 0 && good == nf;
-    fprintf(stdout, "[3] mining kernels: %d candidates, %d pass CPU check  %s\n",
-            nf, good, ok ? "OK" : "FAIL");
+    fprintf(stdout, "  scrypt:  mining kernels (%s): %d candidates, %d pass CPU check  %s\n",
+            desc, nf, good, ok ? "OK" : "FAIL");
     failures += !ok;
-    dgb_scrypt_gpu_free(0);
+    dgb_scrypt_gpu_free(thr);
     return failures;
 }

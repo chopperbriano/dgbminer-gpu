@@ -35,9 +35,9 @@ void skein_verify_cpu_pub(void *state, const void *input)
 // Skein+SHA256 is cheap per nonce, so it uses a batch 4x (2 intensity
 // steps) larger than --gpu-intensity: at the default that is 8M nonces,
 // several ms on a fast card, so launch/sync overhead stays small.
-static uint32_t skein_batch_size(void)
+static uint32_t skein_batch_size(int thr_id)
 {
-    int n = opt_gpu_intensity + 2;
+    int n = gpu_intensity_for(thr_id) + 2;
     if (n < 8)  n = 8;
     if (n > 28) n = 28;
     return 1u << n;
@@ -58,14 +58,13 @@ int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
     // to its own CUDA device via gpu_device_for_thread(thr_id).
     if (!g_skein_gpu_inited[thr_id]) {
         int device_id = gpu_device_for_thread(thr_id);
+        *hashes_done = 0;
         if (device_id < 0) {
-            *hashes_done = 0;
+            gpu_worker_failed(thr_id, "skein: no device for this worker");
             return 0;
         }
-        if (dgb_skein_gpu_init(thr_id, device_id, skein_batch_size()) != 0) {
-            // Fallback: reject this scan — the CPU path will be used
-            // on the next work item if the user passes --no-gpu.
-            *hashes_done = 0;
+        if (dgb_skein_gpu_init(thr_id, device_id, skein_batch_size(thr_id)) != 0) {
+            gpu_worker_failed(thr_id, "skein init failed");
             return 0;
         }
         g_skein_gpu_inited[thr_id] = 1;
@@ -80,7 +79,7 @@ int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
 
     const uint64_t target64 = ((uint64_t*)ptarget)[3];
 
-    const uint32_t batch = skein_batch_size();
+    const uint32_t batch = skein_batch_size(thr_id);
     do {
         uint32_t throughput = batch;
         if ((uint64_t)n + throughput > max_nonce)
@@ -89,6 +88,10 @@ int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
 
         uint32_t found[2];
         found[0] = dgb_skein_gpu_scan(thr_id, throughput, n, target64, &found[1]);
+        if (dgb_gpu_check_error()) {
+            gpu_worker_failed(thr_id, "skein kernel failed");
+            break;
+        }
 
         for (int k = 0; k < 2; k++) {
             if (found[k] == UINT32_MAX) continue;

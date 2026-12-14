@@ -46,17 +46,24 @@ int dgb_sha256d_selftest(void)
             match, N, match == N ? "OK" : "FAIL");
     failures += (match != N);
 
-    if (dgb_sha256d_gpu_init(0, 0) != 0) {
-        fprintf(stdout, "[2] no usable CUDA device: device check skipped\n");
-        return failures;
+    return failures;
+}
+
+// Device checks for GPU slot thr (CUDA device dev). Returns failures.
+int dgb_sha256d_selftest_device(int thr, int dev)
+{
+    int failures = 0;
+    if (dgb_sha256d_gpu_init(thr, dev) != 0) {
+        fprintf(stdout, "  sha256d: init FAIL\n");
+        return 1;
     }
     uint32_t hdr[20], target[8];
     for (int i = 0; i < 20; i++) hdr[i] = trng();
     for (int i = 0; i < 7; i++) target[i] = 0xffffffffu;
     target[7] = 0x000fffffu;               // ~1 hit per 4096 nonces
-    dgb_sha256d_gpu_set_block_80(0, hdr, target);
+    dgb_sha256d_gpu_set_block_80(thr, hdr, target);
     uint32_t found[8];
-    int nf = dgb_sha256d_gpu_scan(0, 1u << 16, 12345u, found, 8);
+    int nf = dgb_sha256d_gpu_scan(thr, 1u << 16, 12345u, found, 8);
     int good = 0;
     for (int k = 0; k < nf; k++) {
         uint32_t vh[8];
@@ -65,9 +72,9 @@ int dgb_sha256d_selftest(void)
         good += (vh[7] <= target[7]);
     }
     int ok = nf > 0 && good == nf;
-    fprintf(stdout, "[2] mining kernel: %d candidates, %d pass CPU check  %s\n",
+    fprintf(stdout, "  sha256d: mining kernel: %d candidates, %d pass CPU check  %s\n",
             nf, good, ok ? "OK" : "FAIL");
     failures += !ok;
-    dgb_sha256d_gpu_free(0);
+    dgb_sha256d_gpu_free(thr);
     return failures;
 }

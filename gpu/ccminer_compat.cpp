@@ -69,6 +69,14 @@ cudaError_t MyStreamSynchronize(cudaStream_t stream, int /*order*/, int /*thr_id
     return cudaStreamSynchronize(stream);
 }
 
+// Non-zero if a CUDA call on this thread's device has failed since the last
+// check (clears non-sticky errors; sticky ones such as a lost device keep
+// failing). Used by the ccminer-kernel scan loops (skein, qubit).
+extern "C" int dgb_gpu_check_error(void)
+{
+    return cudaGetLastError() != cudaSuccess;
+}
+
 void cudaReportHardwareFailure(int thr_id, cudaError_t error, const char *func)
 {
     fprintf(stderr, "GPU #%d: hardware failure in %s: %s\n",

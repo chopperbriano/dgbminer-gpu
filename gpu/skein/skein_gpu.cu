@@ -245,6 +245,7 @@ extern "C" int dgb_skein_gpu_init(int thr_id, int device_id, uint32_t throughput
         CUDA_SAFE_CALL(cudaDeviceSynchronize());
     }
 
+    if (cudaGetLastError() != cudaSuccess) return -1;
     g_init[thr_id] = 1;
     return 0;
 }

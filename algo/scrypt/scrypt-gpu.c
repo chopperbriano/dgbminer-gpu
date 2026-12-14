@@ -30,13 +30,13 @@ int scanhash_scrypt_gpu(struct work *work, uint32_t max_nonce,
         int device_id = gpu_device_for_thread(thr_id);
         // --gpu-intensity caps the batch: 2^(intensity-5) hashes, which is
         // 65536 at the default; the VRAM/occupancy sizing usually wins.
-        int cap_log = opt_gpu_intensity - 5;
+        int cap_log = gpu_intensity_for(thr_id) - 5;
         if (cap_log < 8)  cap_log = 8;
         if (cap_log > 22) cap_log = 22;
         char desc[128] = { 0 };
         if (device_id < 0 ||
             dgb_scrypt_gpu_init(thr_id, device_id, N, 1u << cap_log, desc, sizeof(desc)) != 0) {
-            applog(LOG_ERR, "GPU #%d: scrypt init failed", thr_id);
+            gpu_worker_failed(thr_id, "scrypt init failed (out of GPU memory?)");
             return 0;
         }
         applog(LOG_INFO, "GPU #%d: scrypt N=%u, %s", thr_id, N, desc);
@@ -55,7 +55,7 @@ int scanhash_scrypt_gpu(struct work *work, uint32_t max_nonce,
         uint32_t found[8];
         int nfound = dgb_scrypt_gpu_scan(thr_id, throughput, n, found, 8);
         if (nfound < 0) {
-            applog(LOG_ERR, "GPU #%d: scrypt kernel failed", thr_id);
+            gpu_worker_failed(thr_id, "scrypt kernel failed");
             break;
         }
         for (int k = 0; k < nfound; k++) {

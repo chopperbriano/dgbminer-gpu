@@ -173,13 +173,16 @@ __device__ __host__ __forceinline__ void xchg(uint32_t &x, uint32_t &y) {
 /*********************************************************************/
 // Macros to catch CUDA errors in CUDA runtime calls
 
+// dgbminergpu: log instead of exit(). On a multi-GPU rig one failing card
+// must not take the whole miner down. The error stays recorded as the CUDA
+// "last error"; the init wrappers and dgb_gpu_check_error() pick it up, so
+// only that GPU's worker goes idle.
 #define CUDA_SAFE_CALL(call)                                          \
 do {                                                                  \
 	cudaError_t err = call;                                           \
 	if (cudaSuccess != err) {                                         \
 		fprintf(stderr, "Cuda error in func '%s' at line %i : %s.\n", \
 		         __FUNCTION__, __LINE__, cudaGetErrorString(err) );   \
-		exit(EXIT_FAILURE);                                           \
 	}                                                                 \
 } while (0)
 
