@@ -9,11 +9,11 @@
 
 #include "qf_aes.cuh"
 
-#define TPB 128
+// Block size depends on the AES table layout (QF_AES_TPB in qf_aes.cuh).
 
 //--SHAVITE--------------------------------------------
-__device__
-static void round_3_7_11(const uint32_t sharedMemory[4][256], uint32_t* r, uint4 *p, uint4 &x){
+template<typename TAB> __device__
+static void round_3_7_11(const TAB sharedMemory, uint32_t* r, uint4 *p, uint4 &x){
 	KEY_EXPAND_ELT(sharedMemory, &r[ 0]);
 	*(uint4*)&r[ 0] ^= *(uint4*)&r[28];
 	x = p[ 2] ^ *(uint4*)&r[ 0];
@@ -68,8 +68,8 @@ static void round_3_7_11(const uint32_t sharedMemory[4][256], uint32_t* r, uint4
 	p[ 3] ^= x;
 }
 
-__device__
-static void round_4_8_12(const uint32_t sharedMemory[4][256], uint32_t* r, uint4 *p, uint4 &x){
+template<typename TAB> __device__
+static void round_4_8_12(const TAB sharedMemory, uint32_t* r, uint4 *p, uint4 &x){
 	*(uint4*)&r[ 0] ^= *(uint4*)&r[25];
 	x = p[ 1] ^ *(uint4*)&r[ 0];
 	AES_ROUND_NOKEY(sharedMemory, &x);
@@ -156,15 +156,18 @@ static void rrounds(uint32_t *x){
 
 //--END OF CUBEHASH512 MACROS----------------------------------
 
+// C: AES table layout (see qf_aes.cuh). 32 copies use 32 KB per block, so
+// at most 2-3 blocks fit per SM: 256-thread blocks keep occupancy up.
+template<int C>
 __global__
-__launch_bounds__(TPB,3)
+__launch_bounds__(QF_AES_TPB(C), (C) == 32 ? 2 : 3)
 void qf_x11_cubehashShavite512_gpu_hash_64(uint32_t threads, uint32_t *g_hash){
 
 	const uint32_t thread = (blockDim.x * blockIdx.x + threadIdx.x);
 	
-	__shared__ uint32_t sharedMemory[4][256];
+	__shared__ __align__(16) uint32_t smem[QF_AES_SMEM_WORDS(C)];
 
-	aes_gpu_init128(sharedMemory);
+	const typename QfAes<C>::tab sharedMemory = QfAes<C>::setup(smem);
 	__syncthreads();
 //	if (thread < threads)
 //	{
@@ -506,11 +509,18 @@ void qf_x11_cubehashShavite512_gpu_hash_64(uint32_t threads, uint32_t *g_hash){
 //	}
 }
 
+// aes: 0 = alexis78 4-table layout, 1 = 32 copies, 2 = 16 copies.
 __host__
-void qf_x11_cubehash_shavite512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t *d_hash){
+void qf_x11_cubehash_shavite512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t *d_hash, int aes){
 
-	dim3 grid((threads + TPB-1)/TPB);
-	dim3 block(TPB);
-
-	qf_x11_cubehashShavite512_gpu_hash_64 <<<grid, block>>> (threads, d_hash);
+	switch (aes) {
+	case 1:
+		qf_x11_cubehashShavite512_gpu_hash_64<32> <<<threads / QF_AES_TPB(32), QF_AES_TPB(32)>>> (threads, d_hash);
+		break;
+	case 2:
+		qf_x11_cubehashShavite512_gpu_hash_64<16> <<<threads / QF_AES_TPB(16), QF_AES_TPB(16)>>> (threads, d_hash);
+		break;
+	default:
+		qf_x11_cubehashShavite512_gpu_hash_64<0> <<<threads / QF_AES_TPB(0), QF_AES_TPB(0)>>> (threads, d_hash);
+	}
 }

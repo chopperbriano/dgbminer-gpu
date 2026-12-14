@@ -16,9 +16,7 @@
 #endif
 
 #define TPB50_1 128
-#define TPB50_2 128
 #define TPB52_1 128
-#define TPB52_2 128
 
 //SIMD512 MACROS ---------------------------- 
 static uint4 *d_temp4[MAX_GPUS];
@@ -143,8 +141,8 @@ static void SIMD_Compress(uint32_t *A,const uint32_t thr_offset,const uint4 *con
 		
 }
 
-__device__
-static void echo_round(const uint32_t sharedMemory[4][256], uint32_t* W, uint32_t &k0){
+template<typename TAB> __device__
+static void echo_round(const TAB sharedMemory, uint32_t* W, uint32_t &k0){
 	// Big Sub Words
 	#pragma unroll 4
 	for (int idx = 0; idx < 16; idx++){
@@ -192,20 +190,18 @@ static void echo_round(const uint32_t sharedMemory[4][256], uint32_t* W, uint32_
 	}
 }
 
-__global__ 
-#if __CUDA_ARCH__ > 500
-__launch_bounds__(TPB52_2,5)
-#else
-__launch_bounds__(TPB50_2,5)
-#endif
+// C: AES table layout (see qf_aes.cuh); 256-thread blocks for 32 copies.
+template<int C>
+__global__
+__launch_bounds__(QF_AES_TPB(C), (C) == 32 ? 3 : 5)
 static void qf_x11_simd512_gpu_compress_64_maxwell_echo512_final(const uint32_t* __restrict__ g_hash,const uint4 *const __restrict__ g_fft4,uint32_t* resNonce, const uint64_t target)
 {
 	const uint32_t thread = (blockDim.x * blockIdx.x + threadIdx.x);
 	const uint32_t thr_offset = thread << 6; // thr_id * 128 (je zwei elemente)
 	
-	__shared__ uint32_t sharedMemory[4][256];
-	
-	aes_gpu_init128(sharedMemory);
+	__shared__ __align__(16) uint32_t smem[QF_AES_SMEM_WORDS(C)];
+
+	const typename QfAes<C>::tab sharedMemory = QfAes<C>::setup(smem);
 
 	const uint32_t P[48] = {
 		0xe7e9f5f5, 0xf5e7e9f5, 0xb3b36b23, 0xb3dbe7af,0xa4213d7e, 0xf5e7e9f5, 0xb3b36b23, 0xb3dbe7af,
@@ -398,172 +394,6 @@ static void qf_x11_simd512_gpu_compress_64_maxwell_echo512_final(const uint32_t*
 //	}
 }
 
-__global__ 
-#if __CUDA_ARCH__ > 500
-__launch_bounds__(TPB52_2,6)
-#else
-__launch_bounds__(TPB50_2,6)
-#endif
-static void qf_x11_simd512_gpu_compress_64_maxwell_echo512(uint32_t *g_hash,const uint4 *const __restrict__ g_fft4)
-{
-	const uint32_t thread = (blockDim.x * blockIdx.x + threadIdx.x);
-	const uint32_t thr_offset = thread << 6; // thr_id * 128 (je zwei elemente)
-	
-	__shared__ uint32_t sharedMemory[4][256];
-	
-	aes_gpu_init128(sharedMemory);
-
-	const uint32_t P[48] = {
-		0xe7e9f5f5, 0xf5e7e9f5, 0xb3b36b23, 0xb3dbe7af,0xa4213d7e, 0xf5e7e9f5, 0xb3b36b23, 0xb3dbe7af,
-		0x01425eb8, 0xf5e7e9f5, 0xb3b36b23, 0xb3dbe7af,0x65978b09, 0xf5e7e9f5, 0xb3b36b23, 0xb3dbe7af,
-		0x2cb6b661, 0x6b23b3b3, 0xcf93a7cf, 0x9d9d3751,0x9ac2dea3, 0xf5e7e9f5, 0xb3b36b23, 0xb3dbe7af,
-		0x579f9f33, 0xfbfbfbfb, 0xfbfbfbfb, 0xefefd3c7,0xdbfde1dd, 0xf5e7e9f5, 0xb3b36b23, 0xb3dbe7af,
-		0x34514d9e, 0xf5e7e9f5, 0xb3b36b23, 0xb3dbe7af,0xb134347e, 0xea6f7e7e, 0xbd7731bd, 0x8a8a1968,
-		0x14b8a457, 0xf5e7e9f5, 0xb3b36b23, 0xb3dbe7af,0x265f4382, 0xf5e7e9f5, 0xb3b36b23, 0xb3dbe7af
-	};
-	uint32_t k0;
-	uint32_t h[16];
-
-//	if (thread < threads){
-
-		uint32_t *Hash = &g_hash[thread<<4];
-
-		uint32_t A[32];
-
-		*(uint2x4*)&A[ 0] = *(uint2x4*)&c_IV_512[ 0] ^ __ldg4((uint2x4*)&Hash[ 0]);
-		*(uint2x4*)&A[ 8] = *(uint2x4*)&c_IV_512[ 8] ^ __ldg4((uint2x4*)&Hash[ 8]);
-		*(uint2x4*)&A[16] = *(uint2x4*)&c_IV_512[16];
-		*(uint2x4*)&A[24] = *(uint2x4*)&c_IV_512[24];
-		
-		__syncthreads();
-
-		SIMD_Compress(A, thr_offset, g_fft4);
-
-		#pragma unroll 16
-		for(int i=0;i<16;i++){
-			h[i] = A[i];
-		}
-		
-		k0 = 512 + 8;
-
-		#pragma unroll 4
-		for (uint32_t idx = 0; idx < 16; idx += 4)
-			AES_2ROUND(sharedMemory,h[idx + 0], h[idx + 1], h[idx + 2], h[idx + 3], k0);
-
-		k0 += 4;
-
-		uint32_t W[64];
-
-//		#pragma unroll 4
-		for (int i = 0; i < 4; i++){
-			uint32_t a = P[i];
-			uint32_t b = P[i + 4];
-			uint32_t c = h[i + 8];
-			uint32_t d = P[i + 8];
-
-			uint32_t ab = a ^ b;
-			uint32_t bc = b ^ c;
-			uint32_t cd = c ^ d;
-
-
-			uint32_t t =  ((a ^ b) & 0x80808080);
-			uint32_t t2 = ((b ^ c) & 0x80808080);
-			uint32_t t3 = ((c ^ d) & 0x80808080);
-
-			uint32_t abx = ((t  >> 7) * 27U) ^ ((ab^t) << 1);
-			uint32_t bcx = ((t2 >> 7) * 27U) ^ ((bc^t2) << 1);
-			uint32_t cdx = ((t3 >> 7) * 27U) ^ ((cd^t3) << 1);
-
-			W[0U + i] = bc ^ d ^ abx;
-			W[4U + i] = a ^ cd ^ bcx;
-			W[8U + i] = ab ^ d ^ cdx;
-			W[12U+ i] = abx ^ bcx ^ cdx ^ ab ^ c;
-
-			a = P[12U + i];
-			b = h[i + 4U];
-			c = P[12U + i + 4U];
-			d = P[12U + i + 8U];
-
-			ab = a ^ b;
-			bc = b ^ c;
-			cd = c ^ d;
-
-
-			t  = (ab & 0x80808080);
-			t2 = (bc & 0x80808080);
-			t3 = (cd & 0x80808080);
-
-			abx = (t  >> 7) * 27U ^ ((ab^t) << 1);
-			bcx = (t2 >> 7) * 27U ^ ((bc^t2) << 1);
-			cdx = (t3 >> 7) * 27U ^ ((cd^t3) << 1);
-
-			W[16U + i] = abx ^ bc ^ d;
-			W[16U + i + 4U] = bcx ^ a ^ cd;
-			W[16U + i + 8U] = cdx ^ ab ^ d;
-			W[16U + i +12U] = abx ^ bcx ^ cdx ^ ab ^ c;
-
-			a = h[i];
-			b = P[24U + i + 0U];
-			c = P[24U + i + 4U];
-			d = P[24U + i + 8U];
-
-			ab = a ^ b;
-			bc = b ^ c;
-			cd = c ^ d;
-
-
-			t = (ab & 0x80808080);
-			t2 = (bc & 0x80808080);
-			t3 = (cd & 0x80808080);
-
-			abx = (t  >> 7) * 27U ^ ((ab^t) << 1);
-			bcx = (t2 >> 7) * 27U ^ ((bc^t2) << 1);
-			cdx = (t3 >> 7) * 27U ^ ((cd^t3) << 1);
-
-			W[32U + i] = abx ^ bc ^ d;
-			W[32U + i + 4U] = bcx ^ a ^ cd;
-			W[32U + i + 8U] = cdx ^ ab ^ d;
-			W[32U + i +12U] = abx ^ bcx ^ cdx ^ ab ^ c;
-
-			a = P[36U + i ];
-			b = P[36U + i + 4U];
-			c = P[36U + i + 8U];
-			d = h[i + 12U];
-
-			ab = a ^ b;
-			bc = b ^ c;
-			cd = c ^ d;
-
-			t  = (ab & 0x80808080);
-			t2 = (bc & 0x80808080);
-			t3 = (cd & 0x80808080);
-
-			abx = (t  >> 7) * 27U ^ ((ab^t) << 1);
-			bcx = (t2 >> 7) * 27U ^ ((bc^t2) << 1);
-			cdx = (t3 >> 7) * 27U ^ ((cd^t3) << 1);
-
-			W[48U + i] = abx ^ bc ^ d;
-			W[48U + i + 4U] = bcx ^ a ^ cd;
-			W[48U + i + 8U] = cdx ^ ab ^ d;
-			W[48U + i +12U] = abx ^ bcx ^ cdx ^ ab ^ c;
-		}
-		
-		for (int k = 1; k < 10; k++){
-			echo_round(sharedMemory,W,k0);
-		}
-		#pragma unroll 4
-		for (uint32_t i = 0; i < 16; i += 4)
-		{
-			W[i] ^= W[32 + i] ^ 512;
-			W[i + 1] ^= W[32 + i + 1];
-			W[i + 2] ^= W[32 + i + 2];
-			W[i + 3] ^= W[32 + i + 3];
-		}
-		*(uint2x4*)&Hash[ 0] = *(uint2x4*)&A[ 0] ^ *(uint2x4*)&W[ 0];
-		*(uint2x4*)&Hash[ 8] = *(uint2x4*)&A[ 8] ^ *(uint2x4*)&W[ 8];		
-//	}
-}
-
 __host__
 void qf_x11_simd_echo_512_cpu_init(int thr_id, uint32_t threads){
 	cudaMalloc(&d_temp4[thr_id], 64*sizeof(uint4)*threads);
@@ -574,8 +404,9 @@ void qf_x11_simd_echo_512_cpu_free(int thr_id){
 	cudaFree(d_temp4[thr_id]);
 }
 
+// aes: 0 = alexis78 4-table layout, 1 = 32 copies, 2 = 16 copies.
 __host__
-void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_t *d_hash, uint32_t *d_resNonce, const uint64_t target){
+void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_t *d_hash, uint32_t *d_resNonce, const uint64_t target, int aes){
 
 	int dev_id = device_map[thr_id];
 
@@ -584,30 +415,15 @@ void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_
 	const dim3 grid1((8*threads + tpb - 1) / tpb);
 	const dim3 block1(tpb);
 
-	tpb = TPB52_2;
-	if (device_sm[dev_id] <= 500) tpb = TPB50_2;
-	const dim3 grid2((threads + tpb - 1) / tpb);
-	const dim3 block2(tpb);
-	
 	qf_x11_simd512_gpu_expand_64 <<<grid1, block1>>> (threads, d_hash, d_temp4[thr_id]);
-	qf_x11_simd512_gpu_compress_64_maxwell_echo512_final <<< grid2, block2 >>> (d_hash, d_temp4[thr_id],d_resNonce,target);
-}
-
-__host__
-void qf_x11_simd_echo512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t *d_hash){
-
-	int dev_id = device_map[thr_id];
-
-	uint32_t tpb = TPB52_1;
-	if (device_sm[dev_id] <= 500) tpb = TPB50_1;
-	const dim3 grid1((8*threads + tpb - 1) / tpb);
-	const dim3 block1(tpb);
-
-	tpb = TPB52_2;
-	if (device_sm[dev_id] <= 500) tpb = TPB50_2;
-	const dim3 grid2((threads + tpb - 1) / tpb);
-	const dim3 block2(tpb);
-	
-	qf_x11_simd512_gpu_expand_64 <<<grid1, block1>>> (threads, d_hash, d_temp4[thr_id]);
-	qf_x11_simd512_gpu_compress_64_maxwell_echo512 <<< grid2, block2 >>> (d_hash, d_temp4[thr_id]);
+	switch (aes) {
+	case 1:
+		qf_x11_simd512_gpu_compress_64_maxwell_echo512_final<32> <<<threads / QF_AES_TPB(32), QF_AES_TPB(32)>>> (d_hash, d_temp4[thr_id], d_resNonce, target);
+		break;
+	case 2:
+		qf_x11_simd512_gpu_compress_64_maxwell_echo512_final<16> <<<threads / QF_AES_TPB(16), QF_AES_TPB(16)>>> (d_hash, d_temp4[thr_id], d_resNonce, target);
+		break;
+	default:
+		qf_x11_simd512_gpu_compress_64_maxwell_echo512_final<0> <<<threads / QF_AES_TPB(0), QF_AES_TPB(0)>>> (d_hash, d_temp4[thr_id], d_resNonce, target);
+	}
 }

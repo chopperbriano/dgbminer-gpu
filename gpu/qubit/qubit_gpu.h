@@ -19,6 +19,15 @@ uint32_t dgb_qubit_gpu_fit(int device_id, uint32_t want);
 uint32_t dgb_qubit_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
                             uint32_t *secNonce);
 
+// AES table layout used by the shavite and echo kernels: 0 "4t" (alexis78,
+// 4 tables), 1 "sp32" (32 bank-private copies), 2 "sp16" (16 copies).
+// The miner checks each against the CPU and times them per GPU.
+#define DGB_QUBIT_AES_COUNT 3
+int         dgb_qubit_gpu_aes_count(int thr_id);   // 1 on the legacy path
+void        dgb_qubit_gpu_set_aes(int thr_id, int aes);
+const char *dgb_qubit_aes_name(int aes);
+int         dgb_qubit_aes_parse(const char *s);    // name -> index, or -1
+
 #ifdef __cplusplus
 }
 #endif

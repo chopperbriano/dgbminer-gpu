@@ -256,3 +256,97 @@ static void KEY_EXPAND_ELT(const uint32_t sharedMemory[4][256],uint32_t *k){
 	k[2] = y3;
 	k[3] = y0;
 }
+
+// ---------------------------------------------------------------------------
+// dgbminergpu: bank-conflict-free AES tables (layout from sp-hash/suprminer,
+// GPL-3.0). Shared memory holds C copies of T0 interleaved, so entry b of
+// copy c is at [b*C + c] and lane l reads copy l % C. With C = 32 every lane
+// has its own bank (no conflicts, 32 KB per block); with C = 16 two lanes
+// share a bank (at most 2-way, 16 KB). T1..T3 are byte rotations of T0.
+// The alexis78 layout above uses 4 tables plus __ldg reads and conflicts
+// on random bytes. Which is fastest depends on the GPU, so qubit_gpu.cu
+// times them per card.
+// ---------------------------------------------------------------------------
+template<int C> struct QfTab { const uint32_t *m; };   // m = base + lane % C
+
+template<int C> __device__ __forceinline__
+uint32_t qf_t(const QfTab<C> T, const uint32_t x, const uint32_t sel)
+{
+	return T.m[__byte_perm(x, 0, sel) * C];
+}
+
+template<int C> __device__ __forceinline__
+static void aes_round(const QfTab<C> T, const uint32_t x0, const uint32_t x1, const uint32_t x2, const uint32_t x3,
+                      const uint32_t k0, uint32_t &y0, uint32_t &y1, uint32_t &y2, uint32_t &y3)
+{
+	y0 = qf_t(T, x0, 0x4440) ^ ROL8(qf_t(T, x1, 0x4441)) ^ ROL16(qf_t(T, x2, 0x4442)) ^ ROR8(qf_t(T, x3, 0x4443)) ^ k0;
+	y3 = ROL8(qf_t(T, x0, 0x4441)) ^ ROL16(qf_t(T, x1, 0x4442)) ^ ROR8(qf_t(T, x2, 0x4443)) ^ qf_t(T, x3, 0x4440);
+	y2 = ROL16(qf_t(T, x0, 0x4442)) ^ ROR8(qf_t(T, x1, 0x4443)) ^ qf_t(T, x2, 0x4440) ^ ROL8(qf_t(T, x3, 0x4441));
+	y1 = ROR8(qf_t(T, x0, 0x4443)) ^ qf_t(T, x1, 0x4440) ^ ROL8(qf_t(T, x2, 0x4441)) ^ ROL16(qf_t(T, x3, 0x4442));
+}
+
+template<int C> __device__ __forceinline__
+static void aes_round(const QfTab<C> T, const uint32_t x0, const uint32_t x1, const uint32_t x2, const uint32_t x3,
+                      uint32_t &y0, uint32_t &y1, uint32_t &y2, uint32_t &y3)
+{
+	aes_round(T, x0, x1, x2, x3, 0u, y0, y1, y2, y3);
+}
+
+template<int C> __device__ __forceinline__
+static void AES_2ROUND(const QfTab<C> T, uint32_t &x0, uint32_t &x1, uint32_t &x2, uint32_t &x3, uint32_t &k0)
+{
+	uint32_t y0, y1, y2, y3;
+	aes_round(T, x0, x1, x2, x3, k0, y0, y1, y2, y3);
+	aes_round(T, y0, y1, y2, y3, x0, x1, x2, x3);
+	k0++;
+}
+
+// The _LDG split only balances the 4-table layout; here it is the same round.
+template<int C> __device__ __forceinline__
+static void AES_2ROUND_LDG(const QfTab<C> T, uint32_t &x0, uint32_t &x1, uint32_t &x2, uint32_t &x3, uint32_t &k0)
+{
+	AES_2ROUND(T, x0, x1, x2, x3, k0);
+}
+
+template<int C> __device__ __forceinline__
+static void AES_ROUND_NOKEY(const QfTab<C> T, uint4 *x)
+{
+	uint32_t y0, y1, y2, y3;
+	aes_round(T, x->x, x->y, x->z, x->w, y0, y1, y2, y3);
+	x->x = y0; x->y = y1; x->z = y2; x->w = y3;
+}
+
+template<int C> __device__ __forceinline__
+static void KEY_EXPAND_ELT(const QfTab<C> T, uint32_t *k)
+{
+	uint32_t y0, y1, y2, y3;
+	aes_round(T, k[0], k[1], k[2], k[3], y0, y1, y2, y3);
+	k[0] = y1; k[1] = y2; k[2] = y3; k[3] = y0;
+}
+
+// Per-variant setup. C = 0 is the alexis78 4-table layout (128 threads).
+// Fills shared memory (caller syncs) and returns the table handle.
+#define QF_AES_SMEM_WORDS(C) ((C) ? 256 * (C) : 1024)
+#define QF_AES_TPB(C)        ((C) == 32 ? 256 : 128)
+
+template<int C> struct QfAes {
+	typedef QfTab<C> tab;
+	static __device__ __forceinline__ tab setup(uint32_t *s)
+	{
+		// 4 copies of one entry per 16-byte store.
+		for (uint32_t i = threadIdx.x; i < 64u * C; i += blockDim.x) {
+			const uint32_t v = __ldg(&d_AES0[(i << 2) / C]);
+			((uint4 *)s)[i] = make_uint4(v, v, v, v);
+		}
+		tab t = { s + (threadIdx.x % C) };
+		return t;
+	}
+};
+template<> struct QfAes<0> {
+	typedef const uint32_t (*tab)[256];
+	static __device__ __forceinline__ tab setup(uint32_t *s)
+	{
+		aes_gpu_init128((uint32_t (*)[256])s);
+		return (tab)s;
+	}
+};

@@ -10,6 +10,7 @@
 
 #include "ccminer_compat.h"
 #include "cuda_helper.h"
+#include "qubit_gpu.h"
 
 // Per-stage kernels.
 void qubit_luffa512_cpu_init(int thr_id, uint32_t threads);
@@ -39,11 +40,11 @@ void x11_echo512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t startNounce,
 void qf_qubit_luffa512_cpu_setBlock_80(void *pdata);
 void qf_qubit_luffa512_cpu_hash_80(int thr_id, uint32_t threads, uint32_t startNounce,
                                    uint32_t *d_outputHash);
-void qf_x11_cubehash_shavite512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t *d_hash);
+void qf_x11_cubehash_shavite512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t *d_hash, int aes);
 void qf_x11_simd_echo_512_cpu_init(int thr_id, uint32_t threads);
 void qf_x11_simd_echo_512_cpu_free(int thr_id);
 void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_t *d_hash,
-                                           uint32_t *d_resNonce, const uint64_t target);
+                                           uint32_t *d_resNonce, const uint64_t target, int aes);
 
 // cuda_check_cpu_* come from cuda_helper.h.
 
@@ -53,12 +54,40 @@ static int       g_legacy[MAX_GPUS] = { 0 };     // 1 = tpruvot 5-kernel path
 static uint32_t *g_d_res[MAX_GPUS]  = { NULL };  // fast path: 2 thread offsets
 static uint32_t *g_h_res[MAX_GPUS]  = { NULL };  // pinned
 static uint64_t  g_target64[MAX_GPUS];           // target words 6..7
+static int       g_aes[MAX_GPUS];                // fast path AES layout, see below
 
 // DGB_QUBIT_LEGACY=1 selects the old 5-kernel pipeline (for A/B benchmarks).
 static int qubit_want_legacy(void)
 {
     const char *e = getenv("DGB_QUBIT_LEGACY");
     return e && *e && *e != '0';
+}
+
+// AES table layouts for shavite and echo (gpu/qubit/fast/qf_aes.cuh).
+// Which is fastest depends on the GPU, so the miner times them per card.
+static const char *const g_aes_names[DGB_QUBIT_AES_COUNT] = { "4t", "sp32", "sp16" };
+
+extern "C" int dgb_qubit_gpu_aes_count(int thr_id)
+{
+    return g_legacy[thr_id] ? 1 : DGB_QUBIT_AES_COUNT;
+}
+
+extern "C" const char *dgb_qubit_aes_name(int aes)
+{
+    return (aes >= 0 && aes < DGB_QUBIT_AES_COUNT) ? g_aes_names[aes] : "?";
+}
+
+extern "C" int dgb_qubit_aes_parse(const char *s)
+{
+    if (!s || !*s) return -1;
+    for (int i = 0; i < DGB_QUBIT_AES_COUNT; i++)
+        if (!strcmp(s, g_aes_names[i])) return i;
+    return -1;
+}
+
+extern "C" void dgb_qubit_gpu_set_aes(int thr_id, int aes)
+{
+    g_aes[thr_id] = (aes >= 0 && aes < DGB_QUBIT_AES_COUNT) ? aes : 0;
 }
 
 extern "C" int dgb_qubit_gpu_init(int thr_id, int device_id, uint32_t throughput)
@@ -160,9 +189,9 @@ extern "C" uint32_t dgb_qubit_gpu_scan(int thr_id, uint32_t throughput,
         const uint32_t launch = (throughput + 255u) & ~255u;
         cudaMemsetAsync(g_d_res[thr_id], 0xff, 2 * sizeof(uint32_t));
         qf_qubit_luffa512_cpu_hash_80(thr_id, launch, startNonce, g_d_hash[thr_id]);
-        qf_x11_cubehash_shavite512_cpu_hash_64(thr_id, launch, g_d_hash[thr_id]);
+        qf_x11_cubehash_shavite512_cpu_hash_64(thr_id, launch, g_d_hash[thr_id], g_aes[thr_id]);
         qf_x11_simd_echo512_cpu_hash_64_final(thr_id, launch, g_d_hash[thr_id],
-                                              g_d_res[thr_id], g_target64[thr_id]);
+                                              g_d_res[thr_id], g_target64[thr_id], g_aes[thr_id]);
         if (cudaMemcpy(res, g_d_res[thr_id], 2 * sizeof(uint32_t),
                        cudaMemcpyDeviceToHost) != cudaSuccess)
             return UINT32_MAX;              // caller checks dgb_gpu_check_error()

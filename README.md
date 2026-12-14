@@ -163,7 +163,7 @@ through the scrolling region — useful if the TUI is misbehaving.
 | **sha256d** | `gpu/sha256/sha256d_gpu.cu` | Midstate, first 3 rounds of block 2, and W16/W17 precomputed per header; K constants as immediates; second hash stops after round 60. |
 | **scrypt** | `gpu/scrypt/scrypt_gpu.cu` | PBKDF2 and ROMix fully on the GPU; batch from occupancy, lookup gap (1/2/4/8) picked from free VRAM. |
 | **skein** | `gpu/skein/fast/sf_skein.cu` | Fused Skein-512 + SHA-256 kernel from alexis78/ccminer: nonce-independent key schedule and part of round 1 precomputed on the host, early exit on the last SHA-256 word. `DGB_SKEIN_LEGACY=1` switches back to the tpruvot kernel. |
-| **qubit** | `gpu/qubit/fast/*.cu` | alexis78/ccminer kernels: 3 launches instead of 5 (luffa-80 with midstate, fused cubehash+shavite, fused simd+echo with the target test folded into echo's last round). `DGB_QUBIT_LEGACY=1` switches back to the 5-kernel tpruvot pipeline. |
+| **qubit** | `gpu/qubit/fast/*.cu` | alexis78/ccminer kernels: 3 launches instead of 5 (luffa-80 with midstate, fused cubehash+shavite, fused simd+echo with the target test folded into echo's last round). Shavite and echo come in three AES table layouts: alexis78's 4 tables (`4t`), and sp-hash's single table copied 32 times (`sp32`, no shared-memory bank conflicts) or 16 times (`sp16`, half the shared memory). Each GPU checks every layout against the CPU hash, times them for about a second at startup and keeps the fastest (logged as `qubit AES layout ...`). `DGB_QUBIT_AES=4t\|sp32\|sp16` forces one. `DGB_QUBIT_LEGACY=1` switches back to the 5-kernel tpruvot pipeline. |
 
 Every candidate nonce from the GPU is re-hashed on the CPU before it is submitted.
 

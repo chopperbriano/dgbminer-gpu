@@ -57,7 +57,7 @@ static int run_scan(const char *name, scan_fn scan, cpu_fn cpu, uint32_t hdr[20]
         }
     }
     int ok = returned > 0 && good == returned;
-    fprintf(stdout, "  %-8s mining kernel: %d nonces returned, %d pass CPU check  %s\n",
+    fprintf(stdout, "  %-13s mining kernel: %d nonces returned, %d pass CPU check  %s\n",
             name, returned, good, ok ? "OK" : "FAIL");
     return !ok;
 }
@@ -101,10 +101,17 @@ int dgb_ccminer_algos_selftest_device(int thr, int dev)
     }
 
     if (dgb_qubit_gpu_init(thr, dev, batch) == 0) {
-        for (int i = 0; i < 20; i++) hdr[i] = grng();
-        dgb_qubit_gpu_set_block_80(thr, hdr);
-        dgb_qubit_gpu_set_target(thr, target);
-        failures += run_scan("qubit:", qubit_scan, qubit_cpu, hdr, target, batch, 8);
+        // Every AES table layout (the miner picks the fastest per GPU).
+        for (int aes = 0; aes < dgb_qubit_gpu_aes_count(thr); aes++) {
+            char name[24];
+            snprintf(name, sizeof(name), "qubit/%s:", dgb_qubit_aes_name(aes));
+            for (int i = 0; i < 20; i++) hdr[i] = grng();
+            dgb_qubit_gpu_set_aes(thr, aes);
+            dgb_qubit_gpu_set_block_80(thr, hdr);
+            dgb_qubit_gpu_set_target(thr, target);
+            failures += run_scan(name, qubit_scan, qubit_cpu, hdr, target, batch, 8);
+        }
+        dgb_qubit_gpu_set_aes(thr, 0);
         dgb_qubit_gpu_free(thr);
     } else {
         fprintf(stdout, "  qubit:   init FAIL\n");
