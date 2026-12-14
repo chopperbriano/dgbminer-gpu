@@ -106,6 +106,15 @@ one GPU fails (driver reset, unstable overclock, out of memory) it is reset and
 retried after 5 s, then 10, 20 ... up to 5 minutes while it keeps failing; the
 others keep mining, and the log says "recovered" when it is back.
 
+### Dashboard
+
+With `-b 4048` the miner also serves a dashboard at http://127.0.0.1:4048/ :
+total hashrate and its last 10 minutes, shares, and per GPU the hashrate,
+status, temperature, power, hash per watt, fan and clock. With
+`--api-token` set, paste the token into the page to use the pause/resume
+buttons and switch pools. The page is built into the exe (no internet
+needed) and talks only to the miner's own API.
+
 ### Pause and resume (API)
 
 With `-b 4048 --api-token SECRET` the miner accepts:

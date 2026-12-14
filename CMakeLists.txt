@@ -174,6 +174,17 @@ if(WITH_CUDA)
     list(APPEND DGB_SOURCES ${_odo_ptx_c})
 endif()
 
+# The dashboard served at / on the API port (web/dashboard.html, embedded).
+set(_dash_c ${CMAKE_CURRENT_BINARY_DIR}/dashboard_html.c)
+add_custom_command(
+    OUTPUT ${_dash_c}
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_CURRENT_SOURCE_DIR}/web/dashboard.html -DOUT=${_dash_c}
+            -DNAME=api_dashboard_html -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_text.cmake
+    DEPENDS web/dashboard.html cmake/embed_text.cmake
+    COMMENT "embed dashboard"
+    VERBATIM)
+list(APPEND DGB_SOURCES ${_dash_c})
+
 add_executable(dgbminergpu ${DGB_SOURCES})
 set_target_properties(dgbminergpu PROPERTIES OUTPUT_NAME "dgbminergpu")
 

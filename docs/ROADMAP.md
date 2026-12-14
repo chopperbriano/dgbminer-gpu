@@ -100,6 +100,11 @@ runs.
       gate in place isn't worth the risk).
 - [ ] `config.json` reloads when the file changes (low value now that the
       API can switch pools).
+- [x] Dashboard at `/` on the API port (web/dashboard.html, embedded at
+      build time, about 17 KB): hashrate hero figure and 10-minute chart
+      with crosshair, share/difficulty/uptime tiles, per-GPU table with
+      status and pause/resume, pool list and switch form. Light and dark.
+      Strict CSP (connects only to its own origin) and no framing.
 - [ ] GUI: Tauri 2 (about 5-10 MB, uses WebView2) runs the miner as a sidecar
       process and polls the API. A miner crash or GPU driver reset can't take
       the GUI down. The same HTML dashboard can be served by the core for

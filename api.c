@@ -487,6 +487,34 @@ static void api_pool(char *body, size_t len, const char *req, const char **statu
 	snprintf(body, len, "{\"queued\":true}");
 }
 
+// send() all of buf (it may take several calls for a big one).
+static void send_all(SOCKETTYPE c, const char *buf, int len)
+{
+	while (len > 0) {
+		const int n = send(c, buf, len, 0);
+		if (n <= 0) return;
+		buf += n; len -= n;
+	}
+}
+
+// GET /: the dashboard (web/dashboard.html, embedded at build time). It only
+// talks to this API, so the CSP shuts everything else out, and it can't be
+// framed (no clickjacking of its pause/pool buttons).
+extern const char api_dashboard_html[];
+static void http_dashboard(SOCKETTYPE c)
+{
+	char head[512];
+	const int blen = (int)strlen(api_dashboard_html);
+	const int hlen = snprintf(head, sizeof(head),
+		"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+		"Content-Length: %d\r\nCache-Control: no-store\r\nConnection: close\r\n"
+		"Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; "
+		"style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'\r\n"
+		"X-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\n\r\n", blen);
+	send_all(c, head, hlen);
+	send_all(c, api_dashboard_html, blen);
+}
+
 // Answer an HTTP request ("GET /1/..." or "POST /1/..."). Returns 1 if handled.
 static int http_api(SOCKETTYPE c, const char *req)
 {
@@ -521,10 +549,11 @@ static int http_api(SOCKETTYPE c, const char *req)
 	const int blen = (int)strlen(body);
 	const int hlen = snprintf(head, sizeof(head),
 		"HTTP/1.1 %s\r\nContent-Type: application/json\r\n"
-		"Content-Length: %d\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+		"Content-Length: %d\r\nCache-Control: no-store\r\nConnection: close\r\n"
+		"X-Content-Type-Options: nosniff\r\n\r\n",
 		status, blen);
-	send(c, head, hlen, 0);
-	send(c, body, blen, 0);
+	send_all(c, head, hlen);
+	send_all(c, body, blen);
 	return 1;
 }
 
@@ -956,6 +985,12 @@ static void api()
 			n = recv(c, &buf[0], SOCK_REC_BUFSZ, 0);
 
 			fail = SOCKETFAIL(n);
+			if (!fail && n > 0 && (strncmp(buf, "GET / ", 6) == 0 || strncmp(buf, "GET /?", 6) == 0 ||
+			                       strncmp(buf, "GET /index.html", 15) == 0)) {
+				http_dashboard(c);
+				CLOSESOCKET(c);
+				continue;
+			}
 			if (!fail && n > 0 && (strncmp(buf, "GET /1/", 7) == 0 || strncmp(buf, "POST /1/", 8) == 0)) {
 				/* HTTP/JSON API, read in full (body included) */
 				n = http_read_rest(c, buf, n, 8192);
