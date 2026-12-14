@@ -146,6 +146,19 @@ The chosen pool becomes the primary, the others stay as backups, and the
 miner reconnects within about a second. Only stratum pools are accepted. To
 change the algo or the GPUs, restart the miner.
 
+### First run on new hardware: one command
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\gpu-bench.ps1
+```
+
+Runs `--selftest`, then benchmarks every algo and each kernel variant that
+has a `DGB_*` switch (about 12 minutes), and writes
+`gpu-bench-<date>.md`: system and driver info, the selftest output, a
+hashrate / power / hash-per-watt table per GPU, and what each GPU picked at
+startup. `-Quick` skips the variants, `-Full` adds every forced scrypt
+gap/layout and qubit AES layout, `-Devices 0,2` limits the GPUs.
+
 ### Verify a new build on your GPUs
 
 ```powershell

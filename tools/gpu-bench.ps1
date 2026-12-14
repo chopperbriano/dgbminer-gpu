@@ -1,0 +1,198 @@
+<#
+.SYNOPSIS
+  First-run GPU check and benchmark for dgbminergpu. Writes one report file.
+
+.DESCRIPTION
+  1. Runs --selftest (every kernel on every GPU against the CPU).
+  2. Benchmarks every algo, and each kernel variant that has a DGB_* switch,
+     for -Seconds each (after -Warmup), sampling the miner's own API.
+  3. Records what each GPU picked at startup (odo kernel, qubit AES layout,
+     scrypt gap/layout, with their timings) and any warnings.
+  The report (Markdown) is meant to be pasted back for tuning.
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File tools\gpu-bench.ps1
+  powershell -ExecutionPolicy Bypass -File tools\gpu-bench.ps1 -Quick -Devices 0
+  powershell -ExecutionPolicy Bypass -File tools\gpu-bench.ps1 -Full -Seconds 90
+#>
+param(
+  [string]$Exe = "",
+  [int]$Seconds = 45,         # measured time per run
+  [int]$Warmup = 20,          # ignored time per run (clocks and auto-tuning settle)
+  [string]$Devices = "",      # e.g. "0,2"; default all GPUs
+  [string[]]$Algos = @("sha256d", "scrypt", "skein", "qubit", "odo"),
+  [switch]$Quick,             # defaults only, no variants
+  [switch]$Full,              # also every forced scrypt gap/layout and qubit AES layout
+  [string]$Out = "",
+  [int]$Port = 4071,
+  [string]$ExtraArgs = ""     # passed to the miner as-is, e.g. "--no-gpu -t 2"
+)
+
+$ErrorActionPreference = "Stop"
+# "-Algos skein,odo" arrives as one string under -File.
+$Algos = @($Algos | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if (-not $Exe) {
+  $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+  foreach ($c in @("$here\..\build\dgbminergpu.exe", "$here\dgbminergpu.exe", ".\dgbminergpu.exe")) {
+    if (Test-Path $c) { $Exe = (Resolve-Path $c).Path; break }
+  }
+}
+if (-not $Exe -or -not (Test-Path $Exe)) { throw "dgbminergpu.exe not found; pass -Exe <path>" }
+if (-not $Out) { $Out = Join-Path (Get-Location) ("gpu-bench-" + (Get-Date -Format "yyyyMMdd-HHmm") + ".md") }
+$tmp = Join-Path $env:TEMP ("dgbbench-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -ItemType Directory -Force $tmp | Out-Null
+
+# --- what to run: algo, label, env vars --------------------------------------
+$runs = New-Object System.Collections.ArrayList
+function Add-Run($algo, $label, $envs) { [void]$runs.Add(@{ algo = $algo; label = $label; env = $envs }) }
+foreach ($a in $Algos) {
+  Add-Run $a "default" @{}
+  if ($Quick) { continue }
+  switch ($a) {
+    "skein"  { Add-Run $a "legacy kernel" @{ DGB_SKEIN_LEGACY = "1" } }
+    "qubit"  {
+      Add-Run $a "legacy kernels" @{ DGB_QUBIT_LEGACY = "1" }
+      if ($Full) { foreach ($l in @("4t", "sp32", "sp16")) { Add-Run $a "AES $l" @{ DGB_QUBIT_AES = $l } } }
+    }
+    "odo"    { Add-Run $a "generic kernel" @{ DGB_ODO_GENERIC = "1" } }
+    "scrypt" {
+      if ($Full) {
+        foreach ($g in @("1", "2", "4")) { foreach ($l in @("thread", "warp")) {
+          Add-Run $a "gap $g $l" @{ DGB_SCRYPT_GAP = $g; DGB_SCRYPT_LAYOUT = $l } } }
+      }
+    }
+  }
+}
+
+$devArgs = @()
+if ($Devices) { $devArgs = @("-d", $Devices) }
+if ($ExtraArgs) { $devArgs += ($ExtraArgs -split "\s+" | Where-Object { $_ }) }
+$total = $runs.Count * ($Seconds + $Warmup + 5)
+Write-Host ("dgbminergpu: {0}" -f $Exe)
+Write-Host ("{0} benchmark runs, about {1} min. Keep the PC otherwise idle." -f $runs.Count, [math]::Ceiling($total / 60 + 1))
+
+$report = New-Object System.Text.StringBuilder
+function W($s) { [void]$report.AppendLine($s) }
+
+W "# dgbminergpu GPU benchmark"
+W ""
+W ("Date: {0}  " -f (Get-Date -Format "yyyy-MM-dd HH:mm"))
+W ("Exe: {0} ({1:yyyy-MM-dd HH:mm})  " -f (Split-Path -Leaf $Exe), (Get-Item $Exe).LastWriteTime)
+W ("Run: {0} s measured after {1} s warm-up per run{2}" -f $Seconds, $Warmup, $(if ($Devices) { ", devices $Devices" } else { "" }))
+W ""
+
+# --- system ------------------------------------------------------------------
+W "## System"
+W ""
+$smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+if ($smi) {
+  W '```'
+  try {
+    & $smi.Source --query-gpu=index,name,driver_version,vbios_version,pcie.link.gen.max,pcie.link.width.current,power.limit,clocks.max.sm,clocks.max.mem,memory.total --format=csv 2>&1 | ForEach-Object { W $_ }
+  } catch { W "nvidia-smi failed: $_" }
+  W '```'
+} else { W "nvidia-smi not found." }
+$cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+W ("CPU: {0}  " -f $cpu)
+W ("OS: {0}" -f (Get-CimInstance Win32_OperatingSystem).Caption)
+W ""
+
+# --- selftest ----------------------------------------------------------------
+Write-Host "Selftest..."
+W "## Selftest"
+W ""
+$stOut = Join-Path $tmp "selftest.txt"
+$p = Start-Process -FilePath $Exe -ArgumentList (@("--selftest") + $devArgs) -NoNewWindow -Wait -PassThru `
+       -RedirectStandardOutput $stOut -RedirectStandardError "$stOut.err"
+$st = @(Get-Content $stOut) + @(Get-Content "$stOut.err")
+W '```'
+$st | ForEach-Object { W $_ }
+W '```'
+$stPass = ($st -match "ALL PASSED").Count -gt 0
+W ("Selftest: **{0}** (exit code {1})" -f $(if ($stPass) { "PASSED" } else { "FAILED" }), $p.ExitCode)
+W ""
+Write-Host ("Selftest {0}" -f $(if ($stPass) { "passed" } else { "FAILED (benchmarks run anyway; see report)" }))
+
+# --- benchmarks --------------------------------------------------------------
+function Format-Hash([double]$h) {
+  $u = @("H/s", "kH/s", "MH/s", "GH/s", "TH/s"); $i = 0
+  while ($h -ge 1000 -and $i -lt 4) { $h /= 1000; $i++ }
+  return ("{0:N2} {1}" -f $h, $u[$i])
+}
+
+$rows = New-Object System.Collections.ArrayList
+$notes = New-Object System.Collections.ArrayList
+$n = 0
+foreach ($r in $runs) {
+  $n++
+  Write-Host ("[{0}/{1}] {2} ({3})" -f $n, $runs.Count, $r.algo, $r.label)
+  foreach ($k in $r.env.Keys) { Set-Item "env:$k" $r.env[$k] }
+  $log = Join-Path $tmp ("run{0}.log" -f $n)
+  $margs = @($r.algo, "--benchmark", "-b", "127.0.0.1:$Port", "--time-limit", [string]($Warmup + $Seconds + 30)) + $devArgs
+  $proc = Start-Process -FilePath $Exe -ArgumentList $margs -NoNewWindow -PassThru `
+            -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+  foreach ($k in $r.env.Keys) { Remove-Item "env:$k" }
+
+  Start-Sleep -Seconds $Warmup
+  $samples = @{}     # slot -> list of summary gpu objects
+  $totals = @()
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  while ((Get-Date) -lt $deadline -and -not $proc.HasExited) {
+    try {
+      $s = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/1/summary" -TimeoutSec 3
+      $totals += [double]$s.hashrate
+      foreach ($g in $s.gpus) {
+        if (-not $samples.ContainsKey($g.slot)) { $samples[$g.slot] = New-Object System.Collections.ArrayList }
+        [void]$samples[$g.slot].Add($g)
+      }
+    } catch { }
+    Start-Sleep -Seconds 3
+  }
+  $died = $proc.HasExited
+  if (-not $died) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Seconds 2
+
+  $lines = @(Get-Content $log -ErrorAction SilentlyContinue) + @(Get-Content "$log.err" -ErrorAction SilentlyContinue)
+  # What each GPU picked, plus anything that went wrong.
+  $picks = $lines | Where-Object { $_ -match "GPU #\d+: (odo key|qubit AES|scrypt|skein|sha256d)" -or $_ -match "(?i)fail|mismatch|error|retry" }
+  foreach ($l in $picks) { [void]$notes.Add(("{0} ({1}): {2}" -f $r.algo, $r.label, ($l -replace "^\[[^\]]*\]\s*", ""))) }
+  if ($died) { [void]$notes.Add(("{0} ({1}): miner exited early" -f $r.algo, $r.label)) }
+
+  if ($samples.Count -eq 0) {   # no GPU rows (CPU run, or the miner never came up)
+    $avg = ($totals | Measure-Object -Average).Average
+    [void]$rows.Add(@($r.algo, $r.label, "total (no GPU data)",
+      $(if ($avg) { Format-Hash $avg } else { "no data" }), "-", "-", "-", "-"))
+    continue
+  }
+  foreach ($slot in ($samples.Keys | Sort-Object)) {
+    $l = $samples[$slot]
+    $hr = ($l | Where-Object { $_.hashrate -gt 0 } | Measure-Object -Property hashrate -Average).Average
+    $t = ($l | Where-Object { $_.temp -ge 0 } | Measure-Object -Property temp -Maximum).Maximum
+    $w = ($l | Where-Object { $_.power -gt 0 } | Measure-Object -Property power -Average).Average
+    $c = ($l | Where-Object { $_.clock -gt 0 } | Measure-Object -Property clock -Average).Average
+    $name = "#{0} {1}" -f $slot, ($l[0].name -replace "NVIDIA GeForce ", "")
+    [void]$rows.Add(@($r.algo, $r.label, $name,
+      $(if ($hr) { Format-Hash $hr } else { "0" }),
+      $(if ($w) { "{0:N0} W" -f $w } else { "-" }),
+      $(if ($hr -and $w) { (Format-Hash ($hr / $w)) + "/W" } else { "-" }),
+      $(if ($t -ne $null) { "{0} C" -f $t } else { "-" }),
+      $(if ($c) { "{0:N0} MHz" -f $c } else { "-" })))
+  }
+}
+
+W "## Hashrate"
+W ""
+W "| Algo | Variant | GPU | Hashrate | Power | Per watt | Max temp | SM clock |"
+W "|---|---|---|---:|---:|---:|---:|---:|"
+foreach ($row in $rows) { W ("| " + ($row -join " | ") + " |") }
+W ""
+W "## Startup picks and warnings"
+W ""
+W '```'
+$notes | Select-Object -Unique | ForEach-Object { W $_ }
+W '```'
+
+[System.IO.File]::WriteAllText($Out, $report.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+Write-Host ""
+Write-Host "Report: $Out"
