@@ -8,6 +8,8 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdarg.h>
+#include <stdio.h>
 
 extern int gpu_device_for_thread(int thr_id);
 
@@ -45,51 +47,124 @@ static int scrypt_layout_ok(int thr_id, uint32_t N, const uint32_t pdata[20])
     return ok;
 }
 
-// Per GPU: check every scratchpad layout against the CPU, time the ones
-// that pass over 3 batches, keep the fastest. DGB_SCRYPT_LAYOUT=thread|warp
-// forces one. Returns 0, or -1 if no layout works.
-static int scrypt_pick_layout(int thr_id, uint32_t N, const uint32_t pdata[20],
-                              const uint32_t ptarget[8])
+// Rate (kH/s) of the current gap and layout: a warm-up batch, then batches
+// until at least 3 ran and 100 ms passed. -1 on a CUDA error.
+static double scrypt_time(int thr_id)
 {
-    const int forced = dgb_scrypt_layout_parse(getenv("DGB_SCRYPT_LAYOUT"));
     const uint32_t batch = dgb_scrypt_gpu_batch(thr_id);
+    uint32_t found[8];
+    if (dgb_scrypt_gpu_scan(thr_id, batch, 0, found, 8) < 0) return -1.;
+    const double t0 = gpu_now_ms();
+    double ms = 0.;
+    int r = 0;
+    do {
+        if (dgb_scrypt_gpu_scan(thr_id, batch, 0, found, 8) < 0) return -1.;
+        ms = gpu_now_ms() - t0;
+    } while (++r < 3 || (ms < 100. && r < 50));
+    return ms > 0. ? (double)r * batch / ms : 0.;
+}
+
+// What each GPU mines with, picked once (gap 0 = not yet) and kept across
+// pause/resume and error recovery.
+typedef struct { uint32_t gap; int layout; } ScPick;
+static ScPick g_pick[SC_MAX_THR];
+
+static void sc_cat(char *line, size_t len, const char *fmt, ...)
+{
+    const size_t n = strlen(line);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line + n, len - n, fmt, ap);
+    va_end(ap);
+}
+
+// Per GPU, once: for each lookup gap (1, 2, 4) and scratchpad layout, check
+// the GPU's hashes against the CPU and time the ones that pass; keep the
+// fastest pair. Low gaps store every block (memory-bound); higher gaps store
+// fewer and recompute (compute-bound), so which wins depends on the card's
+// compute to bandwidth ratio. DGB_SCRYPT_GAP=1|2|4|8 and
+// DGB_SCRYPT_LAYOUT=thread|warp force a choice. Returns 0, or -1 if nothing
+// passed the check.
+static int scrypt_pick(int thr_id, int device_id, uint32_t N, uint32_t cap,
+                       const uint32_t pdata[20], const uint32_t ptarget[8])
+{
+    const int forced_lay = dgb_scrypt_layout_parse(getenv("DGB_SCRYPT_LAYOUT"));
+    const char *genv = getenv("DGB_SCRYPT_GAP");
+    const uint32_t g = genv ? (uint32_t)atoi(genv) : 0;
+    const uint32_t forced_gap = (g == 1 || g == 2 || g == 4 || g == 8) ? g : 0;
+    static const uint32_t gaps[4] = { 1, 2, 4, 8 };
+    char line[256] = "";
     double best_rate = -1.;
-    int best = -1;
-    char line[96] = "";
-    dgb_scrypt_gpu_set_block_80(thr_id, pdata, ptarget);
-    for (int l = 0; l < DGB_SCRYPT_LAYOUTS; l++) {
-        if (forced >= 0 && l != forced) continue;
-        char part[32];
-        if (dgb_scrypt_gpu_set_layout(thr_id, l) != 0) continue;
-        if (!scrypt_layout_ok(thr_id, N, pdata)) {
-            applog(LOG_WARNING, "GPU #%d: scrypt layout %s failed the CPU check, not used",
-                   thr_id, dgb_scrypt_layout_name(l));
-            snprintf(part, sizeof(part), "%s%s FAIL", *line ? ", " : "", dgb_scrypt_layout_name(l));
-            strncat(line, part, sizeof(line) - strlen(line) - 1);
+    uint32_t tried = 0;
+
+    for (int gi = 0; gi < 4; gi++) {
+        if (forced_gap ? gaps[gi] != forced_gap : gaps[gi] == 8) continue;
+        dgb_scrypt_gpu_prefer_gap(thr_id, gaps[gi]);
+        dgb_scrypt_gpu_prefer_layout(thr_id, forced_lay);
+        if (dgb_scrypt_gpu_init(thr_id, device_id, N, cap, NULL, 0) != 0) {
+            dgb_scrypt_gpu_free(thr_id);
             continue;
         }
-        double rate = 0.;
-        if (forced < 0) {
-            uint32_t found[8];
-            dgb_scrypt_gpu_scan(thr_id, batch, 0, found, 8);   // warm-up
-            const double t0 = gpu_now_ms();
-            for (int r = 0; r < 3; r++) dgb_scrypt_gpu_scan(thr_id, batch, 0, found, 8);
-            const double ms = gpu_now_ms() - t0;
-            rate = ms > 0. ? 3. * batch / ms : 0.;   // kH/s
+        const uint32_t gap = dgb_scrypt_gpu_gap(thr_id);
+        if (tried & gap) {   // didn't fit: the same as a gap already timed
+            dgb_scrypt_gpu_free(thr_id);
+            continue;
         }
-        snprintf(part, sizeof(part), "%s%s %.0f", *line ? ", " : "", dgb_scrypt_layout_name(l), rate);
-        strncat(line, part, sizeof(line) - strlen(line) - 1);
-        if (rate > best_rate) { best_rate = rate; best = l; }
+        tried |= gap;
+        sc_cat(line, sizeof(line), "%sgap %u:", *line ? "; " : "", gap);
+        dgb_scrypt_gpu_set_block_80(thr_id, pdata, ptarget);
+        for (int l = 0; l < DGB_SCRYPT_LAYOUTS; l++) {
+            if (forced_lay >= 0 && l != forced_lay) continue;
+            if (dgb_scrypt_gpu_set_layout(thr_id, l) != 0) continue;
+            if (!scrypt_layout_ok(thr_id, N, pdata)) {
+                applog(LOG_WARNING, "GPU #%d: scrypt gap %u layout %s failed the CPU check, not used",
+                       thr_id, gap, dgb_scrypt_layout_name(l));
+                sc_cat(line, sizeof(line), " %s FAIL", dgb_scrypt_layout_name(l));
+                continue;
+            }
+            const double rate = scrypt_time(thr_id);
+            sc_cat(line, sizeof(line), " %s %.0f", dgb_scrypt_layout_name(l), rate);
+            if (rate > best_rate) {
+                best_rate = rate;
+                g_pick[thr_id].gap = gap;
+                g_pick[thr_id].layout = l;
+            }
+        }
+        dgb_scrypt_gpu_free(thr_id);
     }
-    if (best < 0) return -1;
-    dgb_scrypt_gpu_set_layout(thr_id, best);
-    if (forced >= 0)
-        applog(LOG_INFO, "GPU #%d: scrypt layout %s (DGB_SCRYPT_LAYOUT)", thr_id,
-               dgb_scrypt_layout_name(best));
-    else
-        applog(LOG_INFO, "GPU #%d: scrypt layout %s (kH/s: %s)", thr_id,
-               dgb_scrypt_layout_name(best), line);
-    return best;
+    if (best_rate < 0.) return -1;
+    applog(LOG_INFO, "GPU #%d: scrypt gap %u, layout %s (kH/s: %s)", thr_id,
+           g_pick[thr_id].gap, dgb_scrypt_layout_name(g_pick[thr_id].layout), line);
+    return 0;
+}
+
+// Allocate for the picked gap and layout (picking first if needed), sized for
+// that layout's occupancy, and check the result against the CPU once more:
+// free VRAM may have shrunk since the pick (a game, after a resume), which
+// pushes the gap up. 0, -1 (nothing passed), -2 (init failed).
+static int scrypt_setup(int thr_id, int device_id, uint32_t N, uint32_t cap,
+                        const uint32_t pdata[20], const uint32_t ptarget[8],
+                        char *desc, int desc_len)
+{
+    if (!g_pick[thr_id].gap && scrypt_pick(thr_id, device_id, N, cap, pdata, ptarget) != 0)
+        return -1;
+    int lay = g_pick[thr_id].layout;
+    dgb_scrypt_gpu_prefer_gap(thr_id, g_pick[thr_id].gap);
+    dgb_scrypt_gpu_prefer_layout(thr_id, lay);
+    if (dgb_scrypt_gpu_init(thr_id, device_id, N, cap, desc, desc_len) != 0)
+        return -2;
+    if (dgb_scrypt_gpu_set_layout(thr_id, lay) != 0) {   // warp needs < 64 GB offsets
+        lay = 0;
+        if (dgb_scrypt_gpu_set_layout(thr_id, lay) != 0) return -2;
+    }
+    dgb_scrypt_gpu_set_block_80(thr_id, pdata, ptarget);
+    if (!scrypt_layout_ok(thr_id, N, pdata)) {
+        applog(LOG_WARNING, "GPU #%d: scrypt gap %u layout %s failed the CPU check",
+               thr_id, dgb_scrypt_gpu_gap(thr_id), dgb_scrypt_layout_name(lay));
+        g_pick[thr_id].gap = 0;   // pick again on the next try
+        return -1;
+    }
+    return 0;
 }
 
 int scanhash_scrypt_gpu(struct work *work, uint32_t max_nonce,
@@ -107,36 +182,24 @@ int scanhash_scrypt_gpu(struct work *work, uint32_t max_nonce,
 
     if (!g_inited[thr_id]) {
         int device_id = gpu_device_for_thread(thr_id);
-        // --gpu-intensity caps the batch: 2^(intensity-5) hashes, which is
-        // 65536 at the default; the VRAM/occupancy sizing usually wins.
-        int cap_log = gpu_intensity_for(thr_id) - 5;
+        // The batch is one resident wave of ROMix threads (as VRAM allows).
+        // A fixed --gpu-intensity caps it at 2^(intensity-5) hashes; auto
+        // doesn't, or big cards (RTX 3090 and up) would run part-empty.
+        int cap_log = gpu_intensity_is_auto() ? 22 : gpu_intensity_for(thr_id) - 5;
         if (cap_log < 8)  cap_log = 8;
         if (cap_log > 22) cap_log = 22;
         char desc[128] = { 0 };
-        dgb_scrypt_gpu_prefer_layout(thr_id,
-                                     dgb_scrypt_layout_parse(getenv("DGB_SCRYPT_LAYOUT")));
-        if (device_id < 0 ||
-            dgb_scrypt_gpu_init(thr_id, device_id, N, 1u << cap_log, desc, sizeof(desc)) != 0) {
+        const int rc = device_id < 0 ? -2
+                     : scrypt_setup(thr_id, device_id, N, 1u << cap_log, pdata, ptarget,
+                                    desc, sizeof(desc));
+        if (rc != 0) {
             dgb_scrypt_gpu_free(thr_id);
-            gpu_worker_failed(thr_id, "scrypt init failed (out of GPU memory?)");
+            gpu_worker_failed(thr_id, rc == -2 ? "scrypt init failed (out of GPU memory?)"
+                                               : "scrypt: no gap/layout passed the CPU check");
             return 0;
         }
-        int lay = scrypt_pick_layout(thr_id, N, pdata, ptarget);
-        // The batch is one wave of the layout with fewer resident blocks;
-        // if the winner fits more, size it for the winner alone.
-        if (lay >= 0 && dgb_scrypt_gpu_occupancy(thr_id, lay) > dgb_scrypt_gpu_occupancy(thr_id, -1)) {
-            dgb_scrypt_gpu_free(thr_id);
-            dgb_scrypt_gpu_prefer_layout(thr_id, lay);
-            if (dgb_scrypt_gpu_init(thr_id, device_id, N, 1u << cap_log, desc, sizeof(desc)) != 0)
-                lay = -2;
-        }
-        if (lay < 0) {
-            dgb_scrypt_gpu_free(thr_id);
-            gpu_worker_failed(thr_id, lay == -2 ? "scrypt re-init failed (out of GPU memory?)"
-                                                : "scrypt: no scratchpad layout passed the CPU check");
-            return 0;
-        }
-        applog(LOG_INFO, "GPU #%d: scrypt N=%u, %s", thr_id, N, desc);
+        applog(LOG_INFO, "GPU #%d: scrypt N=%u, layout %s, %s", thr_id, N,
+               dgb_scrypt_layout_name(dgb_scrypt_gpu_layout(thr_id)), desc);
         g_inited[thr_id] = 1;
     }
 

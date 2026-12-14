@@ -523,6 +523,20 @@ extern "C" void dgb_scrypt_gpu_prefer_layout(int thr_id, int layout)
         g_pref[thr_id] = (layout >= 0 && layout < DGB_SCRYPT_LAYOUTS) ? layout : -1;
 }
 
+// Smallest lookup gap the next init may use (0 or 1: the smallest that fits).
+static uint32_t g_min_gap[MAX_GPUS];
+
+extern "C" void dgb_scrypt_gpu_prefer_gap(int thr_id, uint32_t gap)
+{
+    if (thr_id >= 0 && thr_id < MAX_GPUS)
+        g_min_gap[thr_id] = (gap == 2 || gap == 4 || gap == 8) ? gap : 1;
+}
+
+extern "C" uint32_t dgb_scrypt_gpu_gap(int thr_id)
+{
+    return (thr_id >= 0 && thr_id < MAX_GPUS) ? g_thr[thr_id].gap : 0;
+}
+
 // Blocks per SM the worker's batch was sized for, and what layout alone
 // would allow (the miner re-inits when the winner fits more).
 extern "C" int dgb_scrypt_gpu_occupancy(int thr_id, int layout)
@@ -548,9 +562,10 @@ extern "C" int dgb_scrypt_gpu_init(int thr_id, int device_id, uint32_t N, uint32
     const size_t budget = free_b / 100 * 85;
 
     // One full resident wave of ROMix threads; then the smallest lookup gap
-    // whose scratchpad fits. If even gap 8 does not fit, shrink the batch.
+    // (from the preferred one up) whose scratchpad fits. If even gap 8 does
+    // not fit, shrink the batch.
     uint32_t gap = 1, batch = 0;
-    for (gap = 1; gap <= 8; gap <<= 1) {
+    for (gap = g_min_gap[thr_id] ? g_min_gap[thr_id] : 1; gap <= 8; gap <<= 1) {
         uint64_t wave = (uint64_t)prop.multiProcessorCount *
                         (uint64_t)sc_romix_blocks_per_sm(gap, g_pref[thr_id]) * SC_TPB_ROMIX;
         if (max_batch && wave > max_batch) wave = max_batch;

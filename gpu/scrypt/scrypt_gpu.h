@@ -36,6 +36,10 @@ void dgb_scrypt_gpu_prefer_layout(int thr_id, int layout);
 // worker's lookup gap. 0 before init.
 int  dgb_scrypt_gpu_occupancy(int thr_id, int layout);
 const char *dgb_scrypt_layout_name(int layout);
+// Lookup gap (1, 2, 4, 8) the next init starts its search from; it still
+// goes higher if the scratchpad doesn't fit. And the gap in use (0 before init).
+void dgb_scrypt_gpu_prefer_gap(int thr_id, uint32_t gap);
+uint32_t dgb_scrypt_gpu_gap(int thr_id);
 int  dgb_scrypt_layout_parse(const char *s);   // name or digit; -1 if unknown
 // Check path: hashes throughput nonces from startNonce and writes hash
 // word 7 (LE, the word compared with the target) of each to h7_out.
