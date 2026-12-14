@@ -78,6 +78,10 @@ BOOL ( *do_this_thread )        ( int );
 // After do_this_thread
 void ( *resync_threads )        ( int, struct work* );
 
+// GPU paths: free the worker's GPU memory (pause). The next scanhash call
+// re-initialises it. do_nothing for CPU paths.
+void ( *gpu_release )           ( int );
+
 
 set_t optimizations;
 int  ( *get_work_data_size )     ();

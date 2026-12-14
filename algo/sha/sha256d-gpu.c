@@ -35,6 +35,14 @@ static uint32_t sha256d_batch_size(int thr_id)
 
 static int g_inited[SHA_MAX_THR];
 
+// Pause: give the GPU's memory back (gate->gpu_release).
+void sha256d_gpu_release(int thr_id)
+{
+    if (thr_id < 0 || thr_id >= SHA_MAX_THR || !g_inited[thr_id]) return;
+    dgb_sha256d_gpu_free(thr_id);
+    g_inited[thr_id] = 0;
+}
+
 int scanhash_sha256d_gpu(struct work *work, uint32_t max_nonce,
                          uint64_t *hashes_done, struct thr_info *mythr)
 {

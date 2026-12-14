@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 
+extern void sha256d_gpu_release(int);
 extern int scanhash_sha256d_gpu(struct work*, uint32_t, uint64_t*,
                                 struct thr_info*);
 
@@ -42,5 +43,6 @@ bool register_sha256d_algo( algo_gate_t* gate )
 {
    gate->scanhash = gpu_is_disabled() ? (void*)&scanhash_sha256d_cpu
                                       : (void*)&scanhash_sha256d_gpu;
+   if ( !gpu_is_disabled() ) gate->gpu_release = &sha256d_gpu_release;
    return true;
 }

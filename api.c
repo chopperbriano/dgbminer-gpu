@@ -267,7 +267,13 @@ static char *gethelp(char *params)
 /*****************************************************************************
  * HTTP/JSON API, xmrig-style, for GUIs and rig managers (HiveOS, Awesome
  * Miner): "GET /1/summary" returns the miner, pool and per-GPU stats as one
- * JSON object. Read-only; the legacy "summary|" text commands still work.
+ * JSON object; the legacy "summary|" text commands still work.
+ *
+ * Writes: "POST /1/pause" and "POST /1/resume", optionally "?gpu=N" (a
+ * worker slot as in /1/summary). They need --api-token and the header
+ * "Authorization: Bearer <token>"; without --api-token there are no writes.
+ * Requiring that header also stops a web page from posting here: browsers
+ * preflight it, and this server answers no preflight.
  *****************************************************************************/
 #include "gpu_manager.h"
 
@@ -275,6 +281,7 @@ extern pthread_mutex_t stats_lock;
 extern struct stratum_ctx stratum;
 extern int pool_index(void);
 extern int pool_total(void);
+extern char *opt_api_token;
 
 // Append s as a JSON string literal (quoted and escaped).
 static char *json_str(char *p, const char *end, const char *s)
@@ -311,7 +318,10 @@ static void json_summary(char *out, size_t outlen)
 	p = json_str(p, end, PACKAGE_VERSION);
 	JAPPEND(",\"algo\":");
 	p = json_str(p, end, algo);
-	JAPPEND(",\"uptime\":%.0f,\"hashrate\":%.2f,", difftime(now, startup), total);
+	int npaused = 0;
+	for (int i = 0; i < n; i++) npaused += miner_is_paused(i);
+	JAPPEND(",\"uptime\":%.0f,\"hashrate\":%.2f,\"paused\":%s,", difftime(now, startup),
+	        total, n && npaused == n ? "true" : "false");
 	JAPPEND("\"pool\":{\"url\":");
 	p = json_str(p, end, short_url ? short_url : "");
 	JAPPEND(",\"connected\":%s,\"difficulty\":%.6g,\"index\":%d,\"count\":%d},",
@@ -329,9 +339,10 @@ static void json_summary(char *out, size_t outlen)
 		GpuSensors s;
 		gpu_sensors_read(dev, &s);
 		JAPPEND(",\"sm\":%d,\"memory_mb\":%d,\"hashrate\":%.2f,\"batch\":%u,\"failed\":%s,"
-		        "\"temp\":%d,\"power\":%d,\"fan\":%d,\"clock\":%d",
+		        "\"paused\":%s,\"temp\":%d,\"power\":%d,\"fan\":%d,\"clock\":%d",
 		        smaj * 10 + smin, mem, hr[i], gpu_batch_current(i),
 		        gpu_worker_is_failed(i) ? "true" : "false",
+		        miner_is_paused(i) ? "true" : "false",
 		        s.temp_c, s.power_w, s.fan_pct, s.sm_mhz);
 		// Efficiency, the number home miners compare cards by.
 		if (s.power_w > 0)
@@ -341,16 +352,86 @@ static void json_summary(char *out, size_t outlen)
 	JAPPEND("]}");
 }
 
-// Answer an HTTP request whose path starts with "/1/". Returns 1 if handled.
-static int http_api(SOCKETTYPE c, const char *path)
+// 1 if path (the request target) is exactly route, ignoring any query.
+static int route_is(const char *path, const char *route)
+{
+	const size_t n = strlen(route);
+	return strncmp(path, route, n) == 0 &&
+	       (path[n] == ' ' || path[n] == '?' || path[n] == '\0' || path[n] == '\r');
+}
+
+// 1 if the request carries "Authorization: Bearer <opt_api_token>".
+static int api_write_allowed(const char *req)
+{
+	if (!opt_api_token || !*opt_api_token) return 0;
+	for (const char *h = strstr(req, "\r\n"); h; h = strstr(h + 2, "\r\n")) {
+		if (_strnicmp(h + 2, "Authorization:", 14)) continue;
+		const char *v = h + 16;
+		while (*v == ' ') v++;
+		if (_strnicmp(v, "Bearer ", 7)) return 0;
+		v += 7;
+		size_t vn = 0;
+		while (v[vn] && v[vn] != '\r' && v[vn] != ' ') vn++;
+		const size_t n = strlen(opt_api_token);
+		if (vn != n) return 0;
+		unsigned diff = 0;   // constant time over the token length
+		for (size_t i = 0; i < n; i++) diff |= (unsigned char)v[i] ^ (unsigned char)opt_api_token[i];
+		return diff == 0;
+	}
+	return 0;
+}
+
+// "?gpu=N" in the request target: N, or -1 (all) when absent.
+static int query_gpu(const char *path)
+{
+	const char *q = strchr(path, '?'), *sp = strchr(path, ' ');
+	if (!q || (sp && q > sp)) return -1;
+	const char *g = strstr(q, "gpu=");
+	if (!g || (sp && g > sp)) return -1;
+	return atoi(g + 4);
+}
+
+// POST /1/pause, POST /1/resume.
+static void api_pause(char *body, size_t len, const char *path, int pause, const char **status)
+{
+	const int gpu = query_gpu(path);
+	if (gpu < -1 || gpu >= opt_n_threads) {
+		*status = "400 Bad Request";
+		snprintf(body, len, "{\"error\":\"no such gpu\"}");
+		return;
+	}
+	const int changed = miner_set_paused(gpu, pause);
+	if (changed) {
+		if (gpu < 0) applog(LOG_NOTICE, "API: %s", pause ? "paused (GPUs released)" : "resumed");
+		else applog(LOG_NOTICE, "API: GPU #%d %s", gpu, pause ? "paused (released)" : "resumed");
+	}
+	char *p = body, *const end = body + len - 1;
+	JAPPEND("{\"changed\":%d,\"paused\":[", changed);
+	for (int i = 0; i < opt_n_threads; i++)
+		JAPPEND("%s%s", i ? "," : "", miner_is_paused(i) ? "true" : "false");
+	JAPPEND("]}");
+}
+
+// Answer an HTTP request ("GET /1/..." or "POST /1/..."). Returns 1 if handled.
+static int http_api(SOCKETTYPE c, const char *req)
 {
 	static char body[MYBUFSIZ];
 	const char *status = "200 OK";
 	char head[256];
+	const int post = strncmp(req, "POST ", 5) == 0;
+	const char *path = req + (post ? 5 : 4);
 
-	if (strncmp(path, "/1/summary", 10) == 0 && (path[10] == ' ' || path[10] == '?'
-	                                              || path[10] == '\0' || path[10] == '\r'))
+	if (!post && route_is(path, "/1/summary"))
 		json_summary(body, sizeof(body));
+	else if (post && (route_is(path, "/1/pause") || route_is(path, "/1/resume"))) {
+		if (!api_write_allowed(req)) {
+			status = "403 Forbidden";
+			snprintf(body, sizeof(body), "{\"error\":\"%s\"}", opt_api_token
+			         ? "wrong or missing Authorization: Bearer token"
+			         : "API writes are off; start the miner with --api-token");
+		} else
+			api_pause(body, sizeof(body), path, path[3] == 'p', &status);
+	}
 	else {
 		status = "404 Not Found";
 		snprintf(body, sizeof(body), "{\"error\":\"not found\"}");
@@ -784,8 +865,8 @@ static void api()
 			if (!fail) {
 				char *msg = NULL;
 				/* HTTP/JSON API: GET /1/... */
-				if (strncmp(buf, "GET /1/", 7) == 0) {
-					http_api(c, buf + 4);
+				if (strncmp(buf, "GET /1/", 7) == 0 || strncmp(buf, "POST /1/", 8) == 0) {
+					http_api(c, buf);
 					CLOSESOCKET(c);
 					continue;
 				}

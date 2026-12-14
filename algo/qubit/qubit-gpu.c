@@ -166,6 +166,12 @@ static void qubit_forget(int thr_id)
     g_inited[thr_id] = 0;
 }
 
+// Pause: give the GPU's memory back (gate->gpu_release).
+void qubit_gpu_release(int thr_id)
+{
+    if (thr_id >= 0 && thr_id < 16 && g_inited[thr_id]) qubit_forget(thr_id);
+}
+
 int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
                        uint64_t *hashes_done, struct thr_info *mythr)
 {

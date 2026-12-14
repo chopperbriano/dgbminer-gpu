@@ -52,6 +52,14 @@ static uint32_t g_auto_max[16];
 
 static int g_skein_gpu_inited[16] = { 0 };  // DGB_MAX_GPUS
 
+// Pause: give the GPU's memory back (gate->gpu_release).
+void skein_gpu_release(int thr_id)
+{
+    if (thr_id < 0 || thr_id >= 16 || !g_skein_gpu_inited[thr_id]) return;
+    dgb_skein_gpu_free(thr_id);
+    g_skein_gpu_inited[thr_id] = 0;
+}
+
 int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
                        uint64_t *hashes_done, struct thr_info *mythr)
 {

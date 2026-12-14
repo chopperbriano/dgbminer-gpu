@@ -3,6 +3,7 @@
 
 #ifdef USE_CUDA
 #include "gpu/gpu_manager.h"
+extern void skein_gpu_release(int);
 extern int scanhash_skein_gpu(struct work*, uint32_t, uint64_t*,
                               struct thr_info*);
 #endif
@@ -22,9 +23,10 @@ bool register_skein_algo( algo_gate_t* gate )
 #ifdef USE_CUDA
     // Route to GPU path when at least one CUDA device is active and the
     // user hasn't disabled it via --no-gpu.
-    if (!gpu_is_disabled())
+    if (!gpu_is_disabled()) {
         gate->scanhash = (void*)&scanhash_skein_gpu;
-    else
+        gate->gpu_release = &skein_gpu_release;
+    } else
         gate->scanhash = (void*)&scanhash_skein;
 #else
     gate->scanhash  = (void*)&scanhash_skein;

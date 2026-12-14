@@ -42,6 +42,12 @@ static void odo_forget(int thr_id)
     g_key_valid[thr_id] = 0;
 }
 
+// Pause: give the GPU's memory back (gate->gpu_release).
+void odo_gpu_release(int thr_id)
+{
+    if (thr_id >= 0 && thr_id < ODO_MAX_THR && g_inited[thr_id]) odo_forget(thr_id);
+}
+
 int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
                      uint64_t *hashes_done, struct thr_info *mythr)
 {

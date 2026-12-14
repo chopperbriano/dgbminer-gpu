@@ -13,6 +13,15 @@ extern int gpu_device_for_thread(int thr_id);
 #define SC_MAX_THR 16
 static int g_inited[SC_MAX_THR];
 
+// Pause: give the GPU's memory back (gate->gpu_release). scrypt holds most
+// of the card's VRAM, so this matters for gaming while paused.
+void scrypt_gpu_release(int thr_id)
+{
+    if (thr_id < 0 || thr_id >= SC_MAX_THR || !g_inited[thr_id]) return;
+    dgb_scrypt_gpu_free(thr_id);
+    g_inited[thr_id] = 0;
+}
+
 int scanhash_scrypt_gpu(struct work *work, uint32_t max_nonce,
                         uint64_t *hashes_done, struct thr_info *mythr)
 {

@@ -118,16 +118,18 @@ extern "C" void odo_snapshot_cpu_tables(uint32_t key, struct DgbOdoTables *out)
 extern "C" int  gpu_is_disabled(void);
 extern "C" int  scanhash_odo_gpu(struct work*, uint32_t, uint64_t*,
                                  struct thr_info*);
+extern "C" void odo_gpu_release(int);
 #endif
 
 extern "C" bool register_odo_algo( algo_gate_t* gate )
 {
   gate->miner_thread_init = &odo_miner_thread_init;
 #ifdef USE_CUDA
-  if (!gpu_is_disabled())
+  if (!gpu_is_disabled()) {
     gate->scanhash = (int (*)(struct work*, uint32_t, uint64_t*,
                               struct thr_info*))&scanhash_odo_gpu;
-  else
+    gate->gpu_release = &odo_gpu_release;
+  } else
     gate->scanhash = &scanhash_odo;
 #else
   gate->scanhash         = &scanhash_odo;

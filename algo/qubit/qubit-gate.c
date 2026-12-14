@@ -2,6 +2,7 @@
 
 #ifdef USE_CUDA
 #include "gpu/gpu_manager.h"
+extern void qubit_gpu_release(int);
 extern int scanhash_qubit_gpu(struct work*, uint32_t, uint64_t*,
                               struct thr_info*);
 #endif
@@ -12,6 +13,7 @@ BOOL register_qubit_algo( algo_gate_t* gate )
 #ifdef USE_CUDA
   if (!gpu_is_disabled()) {
     gate->scanhash = (void*)&scanhash_qubit_gpu;
+    gate->gpu_release = &qubit_gpu_release;
     gate->hash     = (void*)&qubit_hash;  // CPU verify
     init_qubit_ctx();
     return TRUE;

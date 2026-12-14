@@ -302,6 +302,9 @@ uint32_t gpu_batch_next( int thr_id, uint32_t fixed, uint32_t hi );
 void     gpu_batch_record( int thr_id, uint32_t nonces, double ms, uint32_t hi );
 double   gpu_now_ms( void );
 int      gpu_worker_is_failed( int thr_id );
+// Pause/resume (API). thr_id -1 = every worker. Returns how many changed.
+int      miner_set_paused( int thr_id, int paused );
+int      miner_is_paused( int thr_id );
 uint32_t gpu_batch_current( int thr_id );
 void gpu_worker_failed( int thr_id, const char *what );
 void gpu_worker_ok( int thr_id );
@@ -696,7 +699,10 @@ All options:\n\
   -a, --algo=ALGO       odo, qubit, skein, scrypt or sha256d\n\
   -c, --config=FILE     read options from a JSON file (keys = long option names)\n\
   -b, --api-bind=[IP:]PORT  JSON API, e.g. GET /1/summary (default IP 127.0.0.1)\n\
-      --api-remote      allow API commands that change settings\n\
+      --api-remote      allow the old text API commands that change settings\n\
+      --api-token=T     allow POST /1/pause and /1/resume with the header\n\
+                        Authorization: Bearer T (writes are off without it)\n\
+      --paused          start with every GPU paused (resume through the API)\n\
       --benchmark       offline hashrate test\n\
       --selftest        check every algo's GPU code against the CPU, then exit\n\
       --dry-run         print pool, user and password, then exit\n\
@@ -762,6 +768,8 @@ static struct option const options[] = {
         { "pool", 1, NULL, 1106 },
         { "dry-run", 0, NULL, 1107 },
         { "help-all", 0, NULL, 1108 },
+        { "api-token", 1, NULL, 1109 },
+        { "paused", 0, NULL, 1110 },
         { "version", 0, NULL, 'V' },
         { 0, 0, 0, 0 }
 };

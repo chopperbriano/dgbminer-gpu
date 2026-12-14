@@ -239,6 +239,7 @@ void init_algo_gate( algo_gate_t* gate )
    gate->build_extraheader       = (void*)&std_build_extraheader;
    gate->set_work_data_endian    = (void*)&do_nothing;
    gate->resync_threads          = (void*)&do_nothing;
+   gate->gpu_release             = (void*)&do_nothing;
    gate->do_this_thread          = (void*)&return_true;
    gate->get_work_data_size      = (void*)&std_get_work_data_size;
    gate->optimizations           = EMPTY_SET;

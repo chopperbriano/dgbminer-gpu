@@ -10,6 +10,7 @@
 #include <string.h>
 
 extern void dgb_scrypt_ref_header(const uint32_t pdata[20], uint32_t N, uint32_t out[8]);
+extern void scrypt_gpu_release(int);
 extern int scanhash_scrypt_gpu(struct work*, uint32_t, uint64_t*, struct thr_info*);
 
 int scanhash_scrypt_cpu(struct work *work, uint32_t max_nonce,
@@ -44,6 +45,7 @@ bool register_scrypt_algo( algo_gate_t* gate )
 {
    gate->scanhash = gpu_is_disabled() ? (void*)&scanhash_scrypt_cpu
                                       : (void*)&scanhash_scrypt_gpu;
+   if ( !gpu_is_disabled() ) gate->gpu_release = &scrypt_gpu_release;
    opt_target_factor = 65536.0;
    opt_param_n = opt_param_n ? opt_param_n : 1024;
    return true;

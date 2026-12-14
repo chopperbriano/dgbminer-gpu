@@ -36,7 +36,7 @@ anything ported.
 | odo | step 1 done | One warp-uniform branch per rotation instead of per-word selects. Registers drop from 119 to 65 and SELs from 220 to 100; about 8% fewer dynamic instructions per round. Verified by host emulation. | own |
 | odo | step 2 done, needs GPU test | Per-epoch specialization: the kernel is embedded as PTX (compute_52) with 176 placeholder immediates; at each key change the epoch's pbox rotations, word rotations and pbox masks are written in and the driver JITs it (max 64 registers). Offline SASS per round: 1280 to 1117 instructions on sm_61 (-13%), 1229 to 1117 on sm_86 (-9%), 60-62 registers, no spills or branches. `--selftest` checks the patching (352 values); `DGB_ODO_PTX_DUMP=<file>` saves the patched PTX for ptxas. Falls back to the generic kernel on JIT failure or a GPU/CPU mismatch; `DGB_ODO_GENERIC=1` forces generic. Still to do: compile the next epoch ahead of time. | idea from MentalCollatz/odo-miner `odo_gen.cpp` (FPGA, GPL-3.0); no public GPU odo miner exists |
 | scrypt | later | 8-lane transposed scratchpad access (each 8-lane group moves whole 128-byte lines); split ROMix across launches; pick the lookup gap by timing, not VRAM | tpruvot `scrypt/nv_kernel2.cu` design (check provenance before copying verbatim) |
-| sha256d | later | Fold K+W constants for the fixed padding words; precompute more of the W16-30 schedule on the host | alexis78 `lbry/cuda_sha256_lbry.cu` ideas |
+| sha256d | done, needs GPU benchmark | The compiler already folds K+W for the constant padding words. What was left: the nonce enters round 3 only as an addend, so round 3 now runs on the host and the GPU adds the nonce to two words; h+K+W for rounds 4-6 and all of W18/W19 except the nonce terms are precomputed too. SASS: 2526 to 2496 instructions (-1.2%) on sm_61, 2528 to 2504 (-0.9%) on sm_86. The rest is at the floor for SHA-256 (about 4 adds, 8 shifts, 5 logic ops per round). | own; alexis78 `lbry/cuda_sha256_lbry.cu` ideas |
 
 Every kernel change has to pass `--selftest` on a real GPU and show a
 measured hashrate gain before it is merged. The old qubit and skein kernels
@@ -79,8 +79,15 @@ runs.
       algo, uptime, total hashrate, pool url/connected/difficulty, shares,
       and per GPU: name, sm, VRAM, hashrate, batch, failed, temp, power, fan,
       clock, hash per watt.
-- [ ] `GET/PUT /1/config`, pause/resume. A bearer token is required for
-      writes.
+- [x] Pause/resume: `POST /1/pause` and `/1/resume`, optionally `?gpu=N`.
+      Writes need `--api-token` and `Authorization: Bearer <token>`
+      (without a token the API is read-only; the header also blocks
+      cross-site posts from a browser). A paused GPU stops within one batch,
+      frees its memory and resets its context, so the card is free for
+      games; the pool connection stays up. `--paused` starts paused, for a
+      GUI that starts the miner before the user presses Start. `/1/summary`
+      reports `paused` for the rig and per GPU. Tested on the CPU path.
+- [ ] `GET/PUT /1/config` (pool, devices, intensity), same token.
 - [ ] `config.json` reloads when the file changes.
 - [ ] GUI: Tauri 2 (about 5-10 MB, uses WebView2) runs the miner as a sidecar
       process and polls the API. A miner crash or GPU driver reset can't take

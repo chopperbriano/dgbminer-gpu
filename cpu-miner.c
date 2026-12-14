@@ -185,6 +185,7 @@ static BOOL  opt_api_enabled = FALSE;
 char *opt_api_allow = NULL;
 int opt_api_listen = 0;
 int opt_api_remote = 0;
+char *opt_api_token = NULL;   // bearer token for API writes; NULL = no writes
 const char *default_api_allow = "127.0.0.1";
 int default_api_listen = 4048; 
 
@@ -1383,6 +1384,7 @@ static void *miner_thread( void *userdata )
 
    // nominal startng values
    int64_t max64 = 20;
+   int was_paused = 0;
    thr_hashrates[thr_id] = 20;
    while (1)
    {
@@ -1423,6 +1425,30 @@ static void *miner_thread( void *userdata )
 
        } // do_this_thread
        algo_gate.resync_threads( thr_id, &work );
+
+       // Paused through the API: free the GPU (VRAM back for games or
+       // other work), report 0 H/s, keep the pool connection.
+       if ( unlikely( miner_is_paused( thr_id ) ) )
+       {
+          if ( !was_paused )
+          {
+             was_paused = 1;
+             pthread_mutex_lock( &stats_lock );
+             thr_hashrates[thr_id] = 0.;
+             pthread_mutex_unlock( &stats_lock );
+             algo_gate.gpu_release( thr_id );
+#ifdef USE_CUDA
+             if ( !gpu_is_disabled() )
+             {
+                const int dev = gpu_device_for_thread( thr_id );
+                if ( dev >= 0 ) dgb_gpu_reset_device( dev );
+             }
+#endif
+          }
+          sleep( 1 );
+          continue;
+       }
+       was_paused = 0;
 
        // conditional mining
        if ( unlikely( !wanna_mine( thr_id ) ) )
@@ -2330,6 +2356,13 @@ void parse_arg(int key, char *arg )
 	case 1030: // api-remote
 		opt_api_remote = 1;
 		break;
+	case 1109: // api-token
+		free( opt_api_token );
+		opt_api_token = ( arg && *arg ) ? strdup( arg ) : NULL;
+		break;
+	case 1110: // paused
+		miner_set_paused( -1, 1 );
+		break;
 	case 'c': {  // config
 		json_error_t err;
 		json_t *config;
@@ -2823,6 +2856,31 @@ void gpu_worker_ok( int thr_id )
       applog( LOG_NOTICE, "GPU #%d: recovered, mining again", thr_id );
    gpu_failed[thr_id] = 0;
    gpu_fail_streak[thr_id] = 0;
+}
+
+// Pause/resume, set by the API (or --paused). Bit i = worker i. Workers
+// poll it once per batch; the scan loops stop early on work_restart.
+static volatile uint32_t pause_mask = 0;
+
+int miner_set_paused( int thr_id, int paused )
+{
+   const int n = opt_n_threads > 0 && opt_n_threads < 32 ? opt_n_threads : 32;
+   int changed = 0;
+   for ( int i = 0; i < n; i++ )
+   {
+      if ( thr_id >= 0 && i != thr_id ) continue;
+      const uint32_t bit = 1u << i;
+      if ( !!( pause_mask & bit ) == !!paused ) continue;
+      pause_mask = paused ? ( pause_mask | bit ) : ( pause_mask & ~bit );
+      if ( paused && work_restart ) work_restart[i].restart = 1;
+      changed++;
+   }
+   return changed;
+}
+
+int miner_is_paused( int thr_id )
+{
+   return thr_id >= 0 && thr_id < 32 && ( pause_mask >> thr_id ) & 1;
 }
 
 // For the API: non-zero while worker thr_id is failed (waiting to retry).

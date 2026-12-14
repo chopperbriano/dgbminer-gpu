@@ -91,6 +91,8 @@ Useful options:
 | `--testnet` | DigiByte testnet (odo key changes daily instead of every 10 days) |
 | `--selftest` | check every algorithm's code on the CPU and on each GPU, then exit |
 | `-b 4048` | JSON status (hashrate, temperature, power, shares per GPU) at `http://127.0.0.1:4048/1/summary`, for GUIs and rig managers |
+| `--api-token T` | allow pause/resume through the API (see below) |
+| `--paused` | start with every GPU paused; resume through the API |
 | `--no-gpu` | CPU mining |
 
 ### Multiple GPUs
@@ -100,8 +102,24 @@ nonce space, so cards never duplicate work. Mixed models are fine: each GPU
 sizes its own batches automatically. GPU threads sleep while their
 kernel runs (blocking sync), so a multi-GPU rig does not burn one CPU core per
 card. Every 60 seconds the log prints each GPU's hashrate and the rig total. If
-one GPU fails (driver error, out of memory) it logs the error and stops; the
-others keep mining.
+one GPU fails (driver reset, unstable overclock, out of memory) it is reset and
+retried after 5 s, then 10, 20 ... up to 5 minutes while it keeps failing; the
+others keep mining, and the log says "recovered" when it is back.
+
+### Pause and resume (API)
+
+With `-b 4048 --api-token SECRET` the miner accepts:
+
+```powershell
+curl.exe -X POST -H "Authorization: Bearer SECRET" http://127.0.0.1:4048/1/pause
+curl.exe -X POST -H "Authorization: Bearer SECRET" "http://127.0.0.1:4048/1/resume?gpu=1"
+```
+
+`?gpu=N` picks one GPU (the `slot` in `/1/summary`); without it, all of them.
+A paused GPU stops within one batch and frees its memory, so you can game on
+it; the pool connection stays up and resuming takes a second or two (qubit
+re-times its AES layouts, odo recompiles its epoch kernel). Without
+`--api-token` the API is read-only.
 
 ### Verify a new build on your GPUs
 
