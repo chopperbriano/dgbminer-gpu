@@ -121,6 +121,22 @@ it; the pool connection stays up and resuming takes a second or two (qubit
 re-times its AES layouts, odo recompiles its epoch kernel). Without
 `--api-token` the API is read-only.
 
+### Switch pools (API)
+
+`GET /1/config` shows the algo, the pool list (primary first), the user, the
+GPUs and the intensity. To change pool or wallet without a restart:
+
+```powershell
+# a new pool (user and pass are optional and keep their old values)
+curl.exe -X POST -H "Authorization: Bearer SECRET" -d "{\"url\":\"pool.example.com:3333\",\"user\":\"DWallet.rig2\"}" http://127.0.0.1:4048/1/pool
+# one already in the list (index as in /1/config)
+curl.exe -X POST -H "Authorization: Bearer SECRET" -d "{\"index\":1}" http://127.0.0.1:4048/1/pool
+```
+
+The chosen pool becomes the primary, the others stay as backups, and the
+miner reconnects within about a second. Only stratum pools are accepted. To
+change the algo or the GPUs, restart the miner.
+
 ### Verify a new build on your GPUs
 
 ```powershell

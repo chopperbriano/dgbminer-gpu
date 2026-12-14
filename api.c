@@ -282,6 +282,7 @@ extern struct stratum_ctx stratum;
 extern int pool_index(void);
 extern int pool_total(void);
 extern char *opt_api_token;
+extern char *rpc_user;
 
 // Append s as a JSON string literal (quoted and escaped).
 static char *json_str(char *p, const char *end, const char *s)
@@ -412,6 +413,80 @@ static void api_pause(char *body, size_t len, const char *path, int pause, const
 	JAPPEND("]}");
 }
 
+// GET /1/config: what the miner is running with, for a GUI to show. Never
+// the pool password or the API token. Algo and GPU changes need a restart.
+static void json_config(char *out, size_t outlen)
+{
+	char *p = out, *const end = out + outlen - 1;
+	char algo[64] = { 0 };
+	const int n = opt_n_threads;
+	const int ngpu = gpu_is_disabled() ? 0 : gpu_active_count();
+
+	get_currentalgo(algo, sizeof(algo));
+	JAPPEND("{\"algo\":");
+	p = json_str(p, end, algo);
+	JAPPEND(",\"pools\":[");
+	for (int i = 0; i < pool_total(); i++) {
+		JAPPEND("%s", i ? "," : "");
+		p = json_str(p, end, pool_url_at(i));
+	}
+	JAPPEND("],\"pool_index\":%d,\"user\":", pool_index());
+	p = json_str(p, end, rpc_user ? rpc_user : "");
+	JAPPEND(",\"threads\":%d,\"gpus\":[", n);
+	for (int i = 0; i < ngpu && i < n; i++)
+		JAPPEND("%s%d", i ? "," : "", gpu_device_for_thread(i));
+	JAPPEND("],\"intensity\":");
+	if (gpu_intensity_is_auto())
+		JAPPEND("\"auto\"");
+	else {
+		JAPPEND("[");
+		for (int i = 0; i < ngpu && i < n; i++)
+			JAPPEND("%s%d", i ? "," : "", gpu_intensity_for(i));
+		JAPPEND("]");
+	}
+	JAPPEND(",\"api\":{\"port\":%d,\"writes\":%s}}", opt_api_listen,
+	        opt_api_token && *opt_api_token ? "true" : "false");
+}
+
+// POST /1/pool with a JSON body: {"index":N} switches to a configured pool,
+// {"url":"host:port","user":"WALLET.worker","pass":"x"} sets one (user and
+// pass optional). Either way it becomes the primary pool.
+static void api_pool(char *body, size_t len, const char *req, const char **status)
+{
+	const char *b = strstr(req, "\r\n\r\n");
+	json_error_t jerr;
+	json_t *j = b ? json_loads(b + 4, 0, &jerr) : NULL;
+	const char *err = NULL;
+
+	if (!j || !json_is_object(j))
+		err = "body must be a JSON object";
+	else {
+		json_t *ji = json_object_get(j, "index"), *ju = json_object_get(j, "url"),
+		       *jn = json_object_get(j, "user"), *jp = json_object_get(j, "pass");
+		if ((ji && !json_is_integer(ji)) || (ju && !json_is_string(ju)) ||
+		    (jn && !json_is_string(jn)) || (jp && !json_is_string(jp)))
+			err = "index is a number; url, user and pass are strings";
+		else if (ji && (json_integer_value(ji) < 0 || json_integer_value(ji) >= pool_total()))
+			err = "no such pool index";
+		else
+			err = pool_request(ji ? (int)json_integer_value(ji) : -1,
+			                   ju ? json_string_value(ju) : NULL,
+			                   jn ? json_string_value(jn) : NULL,
+			                   jp ? json_string_value(jp) : NULL);
+	}
+	if (j) json_decref(j);
+	if (err) {
+		*status = "400 Bad Request";
+		char *p = body, *const end = body + len - 1;
+		JAPPEND("{\"error\":");
+		p = json_str(p, end, err);
+		JAPPEND("}");
+		return;
+	}
+	*status = "202 Accepted";   // the stratum thread reconnects within a second
+	snprintf(body, len, "{\"queued\":true}");
+}
+
 // Answer an HTTP request ("GET /1/..." or "POST /1/..."). Returns 1 if handled.
 static int http_api(SOCKETTYPE c, const char *req)
 {
@@ -421,16 +496,23 @@ static int http_api(SOCKETTYPE c, const char *req)
 	const int post = strncmp(req, "POST ", 5) == 0;
 	const char *path = req + (post ? 5 : 4);
 
+	const int pause = route_is(path, "/1/pause"), resume = route_is(path, "/1/resume");
+	const int pool = route_is(path, "/1/pool");
+
 	if (!post && route_is(path, "/1/summary"))
 		json_summary(body, sizeof(body));
-	else if (post && (route_is(path, "/1/pause") || route_is(path, "/1/resume"))) {
+	else if (!post && route_is(path, "/1/config"))
+		json_config(body, sizeof(body));
+	else if (post && (pause || resume || pool)) {
 		if (!api_write_allowed(req)) {
 			status = "403 Forbidden";
 			snprintf(body, sizeof(body), "{\"error\":\"%s\"}", opt_api_token
 			         ? "wrong or missing Authorization: Bearer token"
 			         : "API writes are off; start the miner with --api-token");
-		} else
-			api_pause(body, sizeof(body), path, path[3] == 'p', &status);
+		} else if (pool)
+			api_pool(body, sizeof(body), req, &status);
+		else
+			api_pause(body, sizeof(body), path, pause, &status);
 	}
 	else {
 		status = "404 Not Found";
@@ -724,6 +806,32 @@ static BOOL check_connect(struct sockaddr_in *cli, char **connectaddr, char *gro
 	return addrok;
 }
 
+// Read the rest of an HTTP request into buf (n bytes so far, cap total):
+// clients may send the headers and the body in separate packets. Gives up
+// after 2 s of silence. Returns the new length.
+static int http_read_rest(SOCKETTYPE c, char *buf, int n, int cap)
+{
+	for (;;) {
+		buf[n] = '\0';
+		const char *hend = strstr(buf, "\r\n\r\n");
+		if (hend) {
+			long want = 0;
+			for (const char *h = strstr(buf, "\r\n"); h && h < hend; h = strstr(h + 2, "\r\n"))
+				if (!_strnicmp(h + 2, "Content-Length:", 15)) { want = atol(h + 17); break; }
+			if (want <= 0 || (hend + 4 - buf) + want <= n) return n;
+		}
+		if (n >= cap) return n;
+		fd_set rd;
+		struct timeval tv = { 2, 0 };
+		FD_ZERO(&rd);
+		FD_SET(c, &rd);
+		if (select((int)c + 1, &rd, NULL, NULL, &tv) <= 0) return n;
+		const int got = recv(c, buf + n, cap - n, 0);
+		if (got <= 0) return n;
+		n += got;
+	}
+}
+
 static void api()
 {
 	const char *addr = opt_api_allow;
@@ -848,6 +956,13 @@ static void api()
 			n = recv(c, &buf[0], SOCK_REC_BUFSZ, 0);
 
 			fail = SOCKETFAIL(n);
+			if (!fail && n > 0 && (strncmp(buf, "GET /1/", 7) == 0 || strncmp(buf, "POST /1/", 8) == 0)) {
+				/* HTTP/JSON API, read in full (body included) */
+				n = http_read_rest(c, buf, n, 8192);
+				http_api(c, buf);
+				CLOSESOCKET(c);
+				continue;
+			}
 			if (fail)
 				buf[0] = '\0';
 			else if (n > 0 && buf[n-1] == '\n') {
@@ -864,12 +979,6 @@ static void api()
 
 			if (!fail) {
 				char *msg = NULL;
-				/* HTTP/JSON API: GET /1/... */
-				if (strncmp(buf, "GET /1/", 7) == 0 || strncmp(buf, "POST /1/", 8) == 0) {
-					http_api(c, buf);
-					CLOSESOCKET(c);
-					continue;
-				}
 				/* Websocket requests compat. */
 				if ((msg = strstr(buf, "GET /")) && strlen(msg) > 5) {
 					char cmd[256] = { 0 };

@@ -297,6 +297,7 @@ extern BOOL opt_redirect;
 extern int opt_timeout;
 extern int opt_gpu_intensity;
 int  gpu_intensity_for( int thr_id );
+int  gpu_intensity_is_auto( void );
 int      gpu_batch_is_auto( void );
 uint32_t gpu_batch_next( int thr_id, uint32_t fixed, uint32_t hi );
 void     gpu_batch_record( int thr_id, uint32_t nonces, double ms, uint32_t hi );
@@ -305,6 +306,9 @@ int      gpu_worker_is_failed( int thr_id );
 // Pause/resume (API). thr_id -1 = every worker. Returns how many changed.
 int      miner_set_paused( int thr_id, int paused );
 int      miner_is_paused( int thr_id );
+// Pool changes from the API (applied by the stratum thread). NULL or an error.
+const char *pool_request( int index, const char *url, const char *user, const char *pass );
+const char *pool_url_at( int i );
 uint32_t gpu_batch_current( int thr_id );
 void gpu_worker_failed( int thr_id, const char *what );
 void gpu_worker_ok( int thr_id );
@@ -698,9 +702,9 @@ All options:\n\
  Run\n\
   -a, --algo=ALGO       odo, qubit, skein, scrypt or sha256d\n\
   -c, --config=FILE     read options from a JSON file (keys = long option names)\n\
-  -b, --api-bind=[IP:]PORT  JSON API, e.g. GET /1/summary (default IP 127.0.0.1)\n\
+  -b, --api-bind=[IP:]PORT  JSON API: GET /1/summary, /1/config (default IP 127.0.0.1)\n\
       --api-remote      allow the old text API commands that change settings\n\
-      --api-token=T     allow POST /1/pause and /1/resume with the header\n\
+      --api-token=T     allow POST /1/pause, /1/resume and /1/pool with the header\n\
                         Authorization: Bearer T (writes are off without it)\n\
       --paused          start with every GPU paused (resume through the API)\n\
       --benchmark       offline hashrate test\n\

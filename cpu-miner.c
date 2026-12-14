@@ -1776,6 +1776,129 @@ static void pool_select( int i )
 
 int pool_index( void ) { return pool_cur; }
 int pool_total( void ) { return pool_count; }
+const char *pool_url_at( int i ) { return i >= 0 && i < pool_count ? pool_urls[i] : NULL; }
+
+// ---------------------------------------------------------------------------
+// Pool changes from the API. The API thread only queues the request; the
+// stratum thread applies it (pool_apply_request) between connections, so the
+// pool list and the stratum context have a single writer. The chosen pool
+// becomes the primary, so failover never drags the miner back to the old one.
+// ---------------------------------------------------------------------------
+static pthread_mutex_t pool_req_lock = PTHREAD_MUTEX_INITIALIZER;
+static char *pool_req_url, *pool_req_user, *pool_req_pass;
+static int   pool_req_index = -1;
+static volatile BOOL pool_req_pending = FALSE;
+
+// Printable, no spaces, 1..255 bytes.
+static int pool_str_ok( const char *s, int allow_empty )
+{
+   size_t n = 0;
+   for ( ; s[n]; n++ )
+      if ( (unsigned char)s[n] <= ' ' || s[n] == 0x7f ) return 0;
+   return ( allow_empty || n ) && n < 256;
+}
+
+// Queue a pool change: index >= 0 picks a configured pool, otherwise url
+// (host:port or stratum+tcp|ssl|tcps://host:port) is used; user and pass, when
+// not NULL, replace the credentials. Returns NULL, or what is wrong.
+const char *pool_request( int index, const char *url, const char *user, const char *pass )
+{
+   char *u = NULL;
+   if ( !have_stratum ) return "not mining on a pool (benchmark)";
+   if ( index >= 0 && url ) return "give index or url, not both";
+   if ( index >= pool_count ) return "no such pool index";
+   if ( index < 0 && !url && !user && !pass ) return "nothing to change";
+   if ( url )
+   {
+      if ( !pool_str_ok( url, 0 ) || strchr( url, '@' ) || strchr( url, ',' ) )
+         return "bad url (host:port; put the wallet in user)";
+      const char *host = strstr( url, "://" );
+      if ( host )
+      {
+         if ( strncasecmp( url, "stratum+tcp://", 14 )
+           && strncasecmp( url, "stratum+ssl://", 14 )
+           && strncasecmp( url, "stratum+tcps://", 15 ) )
+            return "only stratum+tcp, stratum+ssl and stratum+tcps pools are supported";
+         host += 3;
+      }
+      else
+         host = url;
+      const char *colon = strrchr( host, ':' );
+      if ( host[0] == '\0' || host[0] == '/' || !colon || colon == host || atoi( colon + 1 ) <= 0 )
+         return "bad url (host:port)";
+      if ( host == url )
+      {
+         u = (char*) malloc( strlen( url ) + 15 );
+         sprintf( u, "stratum+tcp://%s", url );
+      }
+      else
+         u = strdup( url );
+   }
+   if ( user && !pool_str_ok( user, 0 ) ) { free( u ); return "bad user"; }
+   if ( pass && !pool_str_ok( pass, 1 ) ) { free( u ); return "bad pass"; }
+
+   pthread_mutex_lock( &pool_req_lock );
+   free( pool_req_url );  pool_req_url  = u;
+   free( pool_req_user ); pool_req_user = user ? strdup( user ) : NULL;
+   free( pool_req_pass ); pool_req_pass = pass ? strdup( pass ) : NULL;
+   pool_req_index = index;
+   pool_req_pending = TRUE;
+   pthread_mutex_unlock( &pool_req_lock );
+   return NULL;
+}
+
+// Stratum thread only. Applies a queued request; 1 if one was applied.
+static int pool_apply_request( void )
+{
+   if ( likely( !pool_req_pending ) ) return 0;
+   pthread_mutex_lock( &pool_req_lock );
+   int i = pool_req_index;
+   if ( pool_req_url )
+   {
+      for ( i = 0; i < pool_count && strcmp( pool_urls[i], pool_req_url ); i++ );
+      if ( i == pool_count )
+      {
+         if ( pool_count == MAX_POOLS ) i = --pool_count;   // the last backup goes
+         pool_urls[ pool_count++ ] = pool_req_url;          // old strings are never freed
+         pool_req_url = NULL;
+      }
+   }
+   if ( i > 0 )   // make it the primary, keeping the others' order as backups
+   {
+      char *chosen = pool_urls[i];
+      memmove( &pool_urls[1], &pool_urls[0], i * sizeof(pool_urls[0]) );
+      pool_urls[0] = chosen;
+   }
+   // Credentials: the old strings are leaked, like rpc_url in pool_select,
+   // because the submit path may be reading them right now.
+   if ( pool_req_user ) { rpc_user = pool_req_user; pool_req_user = NULL; }
+   if ( pool_req_pass ) { rpc_pass = pool_req_pass; pool_req_pass = NULL; }
+   free( pool_req_url ); pool_req_url = NULL;
+   pool_req_index = -1;
+   pool_req_pending = FALSE;
+   pthread_mutex_unlock( &pool_req_lock );
+
+   pool_select( 0 );
+   pool_primary_back = FALSE;   // the probe thread exits now that pool_cur is 0
+   free( stratum.url );
+   stratum.url = strdup( rpc_url );
+   free( stratum.session_id );
+   stratum.session_id = NULL;
+   applog( LOG_NOTICE, "API: pool set to %s, user %s", short_url, rpc_user ? rpc_user : "" );
+   return 1;
+}
+
+// stratum_socket_full in 1 s slices: 1 data, 0 timeout, -1 an API pool
+// change is waiting (rather than sitting behind a quiet pool for minutes).
+static int stratum_wait( int timeout )
+{
+   for ( int t = 0; ; t++ )
+   {
+      if ( unlikely( pool_req_pending ) ) return -1;
+      if ( stratum_socket_full( &stratum, 1 ) ) return 1;
+      if ( t + 1 >= timeout ) return 0;
+   }
+}
 
 static void *pool_probe_thread( void *arg )
 {
@@ -1814,6 +1937,7 @@ static void *stratum_thread(void *userdata )
           stratum_down = TRUE;
           stratum_errors++;
           stratum_disconnect( &stratum );
+          pool_apply_request();
           if ( strcmp( stratum.url, rpc_url ) )
           {
 	          free( stratum.url );
@@ -1831,6 +1955,7 @@ static void *stratum_thread(void *userdata )
 
       while ( !stratum.conn )
       {
+         pool_apply_request();
          stratum_down = TRUE;
          restart_threads();
          pthread_rwlock_wrlock( &g_work_lock );
@@ -1871,7 +1996,8 @@ static void *stratum_thread(void *userdata )
             }
             if (!opt_benchmark)
                 applog(LOG_ERR, "...retry after %d seconds", opt_fail_pause);
-            sleep(opt_fail_pause);
+            for ( int t = 0; t < opt_fail_pause && !pool_req_pending; t++ )
+               sleep( 1 );
          }
          else
          {
@@ -1893,7 +2019,13 @@ static void *stratum_thread(void *userdata )
       }
 
       // Wait for new message from server
-      if ( likely( stratum_socket_full( &stratum, opt_timeout ) ) )
+      const int ready = stratum_wait( opt_timeout );
+      if ( unlikely( ready < 0 ) )   // API pool change: reconnect now
+      {
+         stratum_need_reset = TRUE;
+         continue;
+      }
+      if ( likely( ready ) )
       {
          if ( likely( s = stratum_recv_line( &stratum ) ) )
          {
@@ -2748,6 +2880,8 @@ static void parse_cmdline(int argc, char *argv[])
 }
 
 // Intensity (log2 batch size) for the GPU worker in slot thr_id.
+int gpu_intensity_is_auto( void ) { return gpu_intensity_count == 0; }
+
 int gpu_intensity_for( int thr_id )
 {
    if ( gpu_intensity_count == 0 ) return opt_gpu_intensity;

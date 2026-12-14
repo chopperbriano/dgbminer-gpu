@@ -87,8 +87,19 @@ runs.
       games; the pool connection stays up. `--paused` starts paused, for a
       GUI that starts the miner before the user presses Start. `/1/summary`
       reports `paused` for the rig and per GPU. Tested on the CPU path.
-- [ ] `GET/PUT /1/config` (pool, devices, intensity), same token.
-- [ ] `config.json` reloads when the file changes.
+- [x] `GET /1/config`: algo, pool list (primary first), active pool, user,
+      GPUs, intensity, API port and whether writes are on. Never the pool
+      password or the token.
+- [x] `POST /1/pool` (same token) with `{"index":N}` or
+      `{"url":"host:port","user":"...","pass":"..."}`: the chosen pool
+      becomes the primary (failover won't switch back to the old one). The
+      stratum thread applies it within about a second, also while it is
+      stuck retrying a dead pool. Tested against two mock pools: 0 invalid
+      shares, split header/body packets handled.
+- [ ] Algo or GPU changes: the GUI restarts the sidecar (re-initing every
+      gate in place isn't worth the risk).
+- [ ] `config.json` reloads when the file changes (low value now that the
+      API can switch pools).
 - [ ] GUI: Tauri 2 (about 5-10 MB, uses WebView2) runs the miner as a sidecar
       process and polls the API. A miner crash or GPU driver reset can't take
       the GUI down. The same HTML dashboard can be served by the core for
