@@ -4,17 +4,18 @@ cmake_minimum_required(VERSION 3.20)
 # CUDA support (optional). Enable with -DWITH_CUDA=ON (default).
 # Requires NVIDIA CUDA Toolkit 11.x or 12.x and a matching MSVC host compiler.
 # Set CUDA_ARCHS to a semicolon-separated list of compute capabilities.
-# Defaults cover Turing (sm_75) through Blackwell GeForce (sm_120), including
-# the A100/H100 datacenter parts (sm_80/sm_90), plus a compute_120 PTX layer
-# (120-virtual) so still-newer cards run via driver JIT. Pre-Turing cards
-# (Maxwell/Pascal/Volta) are dropped: CUDA 13 no longer supports them, and
-# each one adds a full copy of every kernel to the exe. Add 61 back for GTX 10xx.
+# Defaults cover every consumer NVIDIA card a home user is likely to own:
+# Maxwell GTX 9xx (sm_52), Pascal GTX 10xx (sm_61), Turing (sm_75), Ampere
+# (sm_80/86), Ada (sm_89), Hopper (sm_90), Blackwell GeForce (sm_120), plus a
+# compute_120 PTX layer (120-virtual) so still-newer cards run via driver JIT.
+# Volta (sm_70, Titan V) is included too, so no generation is skipped.
+# KEEP THE TOOLKIT ON CUDA 12.x: CUDA 13 removed sm_52/61/70 support.
 # sm_120 requires the CUDA 12.8+ toolkit (see _configure.bat, which pins 12.9).
 # Note: CUDA 12.x cannot target Kepler (sm_3x); that needs the 11.x toolkit.
 # Datacenter Blackwell (sm_100) is not included here — add 100 if needed.
 # ---------------------------------------------------------------------------
 option(WITH_CUDA "Build with NVIDIA CUDA GPU support" ON)
-set(CUDA_ARCHS "75;80;86;89;90;120;120-virtual" CACHE STRING "CUDA compute capabilities to target")
+set(CUDA_ARCHS "52;61;70;75;80;86;89;90;120;120-virtual" CACHE STRING "CUDA compute capabilities to target")
 
 if(WITH_CUDA)
     project(dgbminergpu_windows LANGUAGES C CXX CUDA)
@@ -123,6 +124,7 @@ set(DGB_SOURCES
 # ---------------------------------------------------------------------------
 set(DGB_CUDA_SOURCES
     gpu/gpu_manager.cpp
+    gpu/gpu_nvml.cpp
     gpu/ccminer_compat.cpp
     gpu/cuda_stub.cu
     gpu/cuda_checkhash.cu
@@ -161,6 +163,7 @@ if(WITH_CUDA)
     # Silence noisy nvcc warnings and enable fast math in Release.
     target_compile_options(dgbminergpu PRIVATE
         $<$<COMPILE_LANGUAGE:CUDA>:--use_fast_math>
+        $<$<COMPILE_LANGUAGE:CUDA>:-Wno-deprecated-gpu-targets>
         $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<VERSION_GREATER_EQUAL:${CMAKE_CUDA_COMPILER_VERSION},12.8>>:--compress-mode=size>
         $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/wd4005,/wd4018,/wd4244,/wd4267>
         $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CONFIG:Release>>:-O3>

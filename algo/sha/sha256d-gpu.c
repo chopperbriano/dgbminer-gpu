@@ -30,6 +30,9 @@ static uint32_t sha256d_batch_size(int thr_id)
     return 1u << n;
 }
 
+// Largest adaptive batch; no sha256d buffer scales with the batch size.
+#define SHA_AUTO_MAX (1u << 30)
+
 static int g_inited[SHA_MAX_THR];
 
 int scanhash_sha256d_gpu(struct work *work, uint32_t max_nonce,
@@ -58,15 +61,16 @@ int scanhash_sha256d_gpu(struct work *work, uint32_t max_nonce,
         be32enc(&endiandata[i], pdata[i]);
     dgb_sha256d_gpu_set_block_80(thr_id, endiandata, ptarget);
 
-    const uint32_t batch = sha256d_batch_size(thr_id);
     do {
-        uint32_t throughput = batch;
+        uint32_t throughput = gpu_batch_next(thr_id, sha256d_batch_size(thr_id), SHA_AUTO_MAX);
         if ((uint64_t)n + throughput > max_nonce)
             throughput = max_nonce - n;
         if (throughput == 0) break;
 
         uint32_t found[8];
+        const double t0 = gpu_now_ms();
         int nfound = dgb_sha256d_gpu_scan(thr_id, throughput, n, found, 8);
+        gpu_batch_record(thr_id, throughput, gpu_now_ms() - t0, SHA_AUTO_MAX);
         if (nfound < 0) {
             gpu_worker_failed(thr_id, "sha256d kernel failed");
             break;

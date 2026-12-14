@@ -299,6 +299,12 @@ extern BOOL opt_redirect;
 extern int opt_timeout;
 extern int opt_gpu_intensity;
 int  gpu_intensity_for( int thr_id );
+int      gpu_batch_is_auto( void );
+uint32_t gpu_batch_next( int thr_id, uint32_t fixed, uint32_t hi );
+void     gpu_batch_record( int thr_id, uint32_t nonces, double ms, uint32_t hi );
+double   gpu_now_ms( void );
+int      gpu_worker_is_failed( int thr_id );
+uint32_t gpu_batch_current( int thr_id );
 void gpu_worker_failed( int thr_id, const char *what );
 extern int opt_testnet;
 extern BOOL want_longpoll;
@@ -689,7 +695,8 @@ Options:\n\
       --no-color        disable colored output\n\
       --no-gpu          disable GPU mining (use CPU path for all algos)\n\
   -d, --devices=N[,N..] CUDA device ordinals to use (default: all detected)\n\
-      --gpu-intensity=N[,N..] GPU batch size = 2^N nonces/scan (8-26, default 21).\n\
+      --gpu-intensity=N[,N..]|auto  GPU batch size = 2^N nonces/scan (8-26).\n\
+                        Default auto: sized per GPU so a launch takes ~60 ms.\n\
                         One value per GPU (in -d order) for mixed rigs.\n\
                         Higher = more hashrate up to a per-card knee; lower it\n\
                         if that GPU drives a display and the screen stutters.\n\

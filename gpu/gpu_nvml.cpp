@@ -1,0 +1,103 @@
+// Per-GPU temperature, power, fan and clock through NVML.
+//
+// nvml.dll ships with every NVIDIA driver (System32), so it is loaded at run
+// time instead of linking the CUDA toolkit's nvml.lib: the miner still starts
+// on a machine where it is missing, and simply reports no sensor data.
+// CUDA device ordinals are mapped to NVML handles by PCI bus id, because the
+// two libraries may enumerate the cards in different orders.
+
+#include "gpu_manager.h"
+
+#include <string.h>
+
+#if defined(USE_CUDA) && defined(_WIN32)
+#include <windows.h>
+#include <mutex>
+#include <cuda_runtime.h>
+
+typedef int nvmlReturn_t;              // NVML_SUCCESS = 0
+typedef struct nvmlDevice_st *nvmlDevice_t;
+
+typedef nvmlReturn_t (*pfn_init)(void);
+typedef nvmlReturn_t (*pfn_by_pci)(const char *, nvmlDevice_t *);
+typedef nvmlReturn_t (*pfn_temp)(nvmlDevice_t, int, unsigned int *);
+typedef nvmlReturn_t (*pfn_uint)(nvmlDevice_t, unsigned int *);
+typedef nvmlReturn_t (*pfn_clock)(nvmlDevice_t, int, unsigned int *);
+
+static struct {
+    pfn_init   init;
+    pfn_by_pci by_pci;
+    pfn_temp   temperature;   // nvmlDeviceGetTemperature
+    pfn_uint   power;         // nvmlDeviceGetPowerUsage (mW)
+    pfn_uint   fan;           // nvmlDeviceGetFanSpeed (%)
+    pfn_clock  clock;         // nvmlDeviceGetClockInfo (MHz)
+} nv;
+
+static std::once_flag g_once;
+static int            g_ok = 0;
+static nvmlDevice_t   g_dev[DGB_MAX_GPUS];
+static int            g_have[DGB_MAX_GPUS];
+
+static void nvml_load(void)
+{
+    // System32 only (no current-directory DLL planting), then the old
+    // driver location.
+    HMODULE h = LoadLibraryExA("nvml.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!h)
+        h = LoadLibraryExA("C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvml.dll",
+                           NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!h) return;
+
+    nv.init        = (pfn_init)  GetProcAddress(h, "nvmlInit_v2");
+    nv.by_pci      = (pfn_by_pci)GetProcAddress(h, "nvmlDeviceGetHandleByPciBusId_v2");
+    nv.temperature = (pfn_temp)  GetProcAddress(h, "nvmlDeviceGetTemperature");
+    nv.power       = (pfn_uint)  GetProcAddress(h, "nvmlDeviceGetPowerUsage");
+    nv.fan         = (pfn_uint)  GetProcAddress(h, "nvmlDeviceGetFanSpeed");
+    nv.clock       = (pfn_clock) GetProcAddress(h, "nvmlDeviceGetClockInfo");
+    if (!nv.init || !nv.by_pci || nv.init() != 0) return;
+
+    int n = 0;
+    if (cudaGetDeviceCount(&n) != cudaSuccess) { cudaGetLastError(); return; }
+    if (n > DGB_MAX_GPUS) n = DGB_MAX_GPUS;
+    for (int i = 0; i < n; i++) {
+        char bus[32];
+        if (cudaDeviceGetPCIBusId(bus, sizeof(bus), i) != cudaSuccess) {
+            cudaGetLastError();
+            continue;
+        }
+        if (nv.by_pci(bus, &g_dev[i]) == 0) g_have[i] = 1;
+    }
+    g_ok = 1;
+}
+
+extern "C" int gpu_sensors_read(int device, GpuSensors *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->temp_c = out->power_w = out->fan_pct = out->sm_mhz = -1;
+    std::call_once(g_once, nvml_load);
+    if (!g_ok || device < 0 || device >= DGB_MAX_GPUS || !g_have[device]) return -1;
+
+    const nvmlDevice_t d = g_dev[device];
+    unsigned int v;
+    if (nv.temperature && nv.temperature(d, 0 /* NVML_TEMPERATURE_GPU */, &v) == 0)
+        out->temp_c = (int)v;
+    if (nv.power && nv.power(d, &v) == 0)
+        out->power_w = (int)((v + 500) / 1000);
+    if (nv.fan && nv.fan(d, &v) == 0)          // fails on fanless/passive cards
+        out->fan_pct = (int)v;
+    if (nv.clock && nv.clock(d, 1 /* NVML_CLOCK_SM */, &v) == 0)
+        out->sm_mhz = (int)v;
+    return 0;
+}
+
+#else
+
+extern "C" int gpu_sensors_read(int device, GpuSensors *out)
+{
+    (void)device;
+    memset(out, 0, sizeof(*out));
+    out->temp_c = out->power_w = out->fan_pct = out->sm_mhz = -1;
+    return -1;
+}
+
+#endif

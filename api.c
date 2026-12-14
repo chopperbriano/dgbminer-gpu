@@ -266,6 +266,105 @@ static char *gethelp(char *params)
 }
 
 
+/*****************************************************************************
+ * HTTP/JSON API, xmrig-style, for GUIs and rig managers (HiveOS, Awesome
+ * Miner): "GET /1/summary" returns the miner, pool and per-GPU stats as one
+ * JSON object. Read-only; the legacy "summary|" text commands still work.
+ *****************************************************************************/
+#include "gpu_manager.h"
+
+extern pthread_mutex_t stats_lock;
+extern struct stratum_ctx stratum;
+
+// Append s as a JSON string literal (quoted and escaped).
+static char *json_str(char *p, const char *end, const char *s)
+{
+	if (p < end) *p++ = '"';
+	for (; s && *s && p < end - 7; s++) {
+		const unsigned char ch = (unsigned char)*s;
+		if (ch == '"' || ch == '\\') { *p++ = '\\'; *p++ = ch; }
+		else if (ch < 0x20) p += sprintf(p, "\\u%04x", ch);
+		else *p++ = ch;
+	}
+	if (p < end) *p++ = '"';
+	*p = '\0';
+	return p;
+}
+
+#define JAPPEND(...) do { p += snprintf(p, end - p, __VA_ARGS__); if (p > end) p = end; } while (0)
+
+static void json_summary(char *out, size_t outlen)
+{
+	char *p = out, *const end = out + outlen - 1;
+	char algo[64] = { 0 };
+	double hr[16] = { 0 }, total = 0.;
+	const int n = opt_n_threads < 16 ? opt_n_threads : 16;
+	const int ngpu = gpu_is_disabled() ? 0 : gpu_active_count();
+	const time_t now = time(NULL);
+
+	get_currentalgo(algo, sizeof(algo));
+	pthread_mutex_lock(&stats_lock);
+	for (int i = 0; i < n; i++) { hr[i] = thr_hashrates[i]; total += hr[i]; }
+	pthread_mutex_unlock(&stats_lock);
+
+	JAPPEND("{\"version\":");
+	p = json_str(p, end, PACKAGE_VERSION);
+	JAPPEND(",\"algo\":");
+	p = json_str(p, end, algo);
+	JAPPEND(",\"uptime\":%.0f,\"hashrate\":%.2f,", difftime(now, startup), total);
+	JAPPEND("\"pool\":{\"url\":");
+	p = json_str(p, end, short_url ? short_url : "");
+	JAPPEND(",\"connected\":%s,\"difficulty\":%.6g},",
+	        stratum.curl ? "true" : "false", stratum_diff);
+	JAPPEND("\"shares\":{\"accepted\":%u,\"rejected\":%u,\"blocks\":%u},",
+	        accepted_share_count, rejected_share_count, solved_block_count);
+	JAPPEND("\"gpus\":[");
+	for (int i = 0; i < ngpu && i < n; i++) {
+		char name[128] = "";
+		int smaj = 0, smin = 0, mem = 0;
+		const int dev = gpu_device_for_thread(i);
+		gpu_get_info(i, name, sizeof(name), &smaj, &smin, &mem);
+		JAPPEND("%s{\"slot\":%d,\"device\":%d,\"name\":", i ? "," : "", i, dev);
+		p = json_str(p, end, name);
+		GpuSensors s;
+		gpu_sensors_read(dev, &s);
+		JAPPEND(",\"sm\":%d,\"memory_mb\":%d,\"hashrate\":%.2f,\"batch\":%u,\"failed\":%s,"
+		        "\"temp\":%d,\"power\":%d,\"fan\":%d,\"clock\":%d",
+		        smaj * 10 + smin, mem, hr[i], gpu_batch_current(i),
+		        gpu_worker_is_failed(i) ? "true" : "false",
+		        s.temp_c, s.power_w, s.fan_pct, s.sm_mhz);
+		// Efficiency, the number home miners compare cards by.
+		if (s.power_w > 0)
+			JAPPEND(",\"hash_per_watt\":%.2f", hr[i] / s.power_w);
+		JAPPEND("}");
+	}
+	JAPPEND("]}");
+}
+
+// Answer an HTTP request whose path starts with "/1/". Returns 1 if handled.
+static int http_api(SOCKETTYPE c, const char *path)
+{
+	static char body[MYBUFSIZ];
+	const char *status = "200 OK";
+	char head[256];
+
+	if (strncmp(path, "/1/summary", 10) == 0 && (path[10] == ' ' || path[10] == '?'
+	                                              || path[10] == '\0' || path[10] == '\r'))
+		json_summary(body, sizeof(body));
+	else {
+		status = "404 Not Found";
+		snprintf(body, sizeof(body), "{\"error\":\"not found\"}");
+	}
+	const int blen = (int)strlen(body);
+	const int hlen = snprintf(head, sizeof(head),
+		"HTTP/1.1 %s\r\nContent-Type: application/json\r\n"
+		"Content-Length: %d\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+		status, blen);
+	send(c, head, hlen, 0);
+	send(c, body, blen, 0);
+	return 1;
+}
+
 static int send_result(SOCKETTYPE c, char *result)
 {
 	int n;
@@ -684,6 +783,12 @@ static void api()
 
 			if (!fail) {
 				char *msg = NULL;
+				/* HTTP/JSON API: GET /1/... */
+				if (strncmp(buf, "GET /1/", 7) == 0) {
+					http_api(c, buf + 4);
+					CLOSESOCKET(c);
+					continue;
+				}
 				/* Websocket requests compat. */
 				if ((msg = strstr(buf, "GET /")) && strlen(msg) > 5) {
 					char cmd[256] = { 0 };

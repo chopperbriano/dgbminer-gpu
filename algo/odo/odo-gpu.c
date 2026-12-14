@@ -23,6 +23,9 @@ static uint32_t     g_cur_key[ODO_MAX_THR];
 static int          g_selfcheck_done[ODO_MAX_THR];
 static DgbOdoTables g_tables[ODO_MAX_THR];
 
+// Largest adaptive batch; no odo buffer scales with the batch size.
+#define ODO_AUTO_MAX (1u << 25)
+
 static uint32_t odo_batch_size(int thr_id)
 {
     int n = gpu_intensity_for(thr_id);
@@ -86,15 +89,16 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
             applog(LOG_INFO, "GPU #%d: odo key %08x, GPU matches CPU", thr_id, key);
     }
 
-    const uint32_t batch = odo_batch_size(thr_id);
     do {
-        uint32_t throughput = batch;
+        uint32_t throughput = gpu_batch_next(thr_id, odo_batch_size(thr_id), ODO_AUTO_MAX);
         if ((uint64_t)n + throughput > max_nonce)
             throughput = max_nonce - n;
         if (throughput == 0) break;
 
         uint32_t found[8];
+        const double t0 = gpu_now_ms();
         int nfound = dgb_odo_gpu_scan(thr_id, throughput, n, found, 8);
+        gpu_batch_record(thr_id, throughput, gpu_now_ms() - t0, ODO_AUTO_MAX);
         if (nfound < 0) {
             gpu_worker_failed(thr_id, "odo kernel failed");
             break;

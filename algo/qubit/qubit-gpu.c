@@ -24,6 +24,10 @@ static uint32_t qubit_want_batch(int thr_id)
     return 1u << n;
 }
 
+// Largest adaptive batch: 2^21 nonces is ~2.5 GB of buffers, further capped
+// by free VRAM (dgb_qubit_gpu_fit).
+#define QUBIT_AUTO_MAX (1u << 21)
+
 static int      g_inited[16] = { 0 };
 static uint32_t g_batch[16];
 
@@ -43,7 +47,9 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
             gpu_worker_failed(thr_id, "qubit: no device for this worker");
             return 0;
         }
-        g_batch[thr_id] = dgb_qubit_gpu_fit(device_id, qubit_want_batch(thr_id));
+        // g_batch = the allocated batch: fixed size, or the auto-mode ceiling.
+        const uint32_t want = gpu_batch_is_auto() ? QUBIT_AUTO_MAX : qubit_want_batch(thr_id);
+        g_batch[thr_id] = dgb_qubit_gpu_fit(device_id, want);
         if (dgb_qubit_gpu_init(thr_id, device_id, g_batch[thr_id]) != 0) {
             gpu_worker_failed(thr_id, "qubit init failed");
             return 0;
@@ -58,13 +64,15 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
     dgb_qubit_gpu_set_target(thr_id, ptarget);
 
     do {
-        uint32_t throughput = g_batch[thr_id];
+        uint32_t throughput = gpu_batch_next(thr_id, g_batch[thr_id], g_batch[thr_id]);
         if ((uint64_t)n + throughput > max_nonce)
             throughput = max_nonce - n;
         if (throughput == 0) break;
 
         uint32_t found[2];
+        const double t0 = gpu_now_ms();
         found[0] = dgb_qubit_gpu_scan(thr_id, throughput, n, &found[1]);
+        gpu_batch_record(thr_id, throughput, gpu_now_ms() - t0, g_batch[thr_id]);
         if (dgb_gpu_check_error()) {
             gpu_worker_failed(thr_id, "qubit kernel failed");
             break;

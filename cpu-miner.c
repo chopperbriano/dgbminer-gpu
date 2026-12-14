@@ -111,12 +111,13 @@ static int opt_fail_pause = 10;
 static int opt_time_limit = 0;
 static unsigned int time_limit_stop = 0;
 int opt_timeout = 300;
-// GPU batch size = 1 << opt_gpu_intensity nonces per scan. Higher = better GPU
-// saturation up to a per-card knee (~21 on big cards), then it plateaus and
-// starts blocking the desktop compositor if that GPU drives a display.
+// GPU batch size. By default (no --gpu-intensity, or "auto") each GPU's batch
+// adapts so one launch takes ~GPU_BATCH_TARGET_MS: see gpu_batch_next().
+// With --gpu-intensity N the batch is fixed at 1 << N nonces (algo-scaled).
+// opt_gpu_intensity is the fixed value, and the start point in auto mode.
 int opt_gpu_intensity = 21;
 // Per-GPU intensities from "--gpu-intensity 21,20,22" (slot order, as in -d).
-// GPUs past the end of the list use the last value given.
+// GPUs past the end of the list use the last value given. Count 0 = auto.
 static int gpu_intensity_list[16];
 static int gpu_intensity_count = 0;
 // Testnet consensus differences (odo key interval 1 day instead of 10).
@@ -2255,13 +2256,14 @@ static void stratum_gen_work( struct stratum_ctx *sctx, struct work *g_work )
 
 #ifdef USE_CUDA
 // Every 60 s (driven by worker 0): one line per group of 4 GPUs with each
-// GPU's hashrate, plus the total, so a weak or idle card stands out.
+// GPU's hashrate, temperature and power (NVML), plus the rig total, so a weak,
+// hot or idle card stands out.
 static void gpu_log_hashrates( void )
 {
    static time_t last = 0;
    const time_t now = time( NULL );
    const int n = opt_n_threads;
-   if ( gpu_is_disabled() || n < 2 ) return;
+   if ( gpu_is_disabled() || n < 1 ) return;
    if ( last == 0 ) { last = now; return; }
    if ( now - last < 60 ) return;
    last = now;
@@ -2278,14 +2280,22 @@ static void gpu_log_hashrates( void )
       double v = hr[i];
       char units[2] = { 0, 0 };
       scale_hash_for_display( &v, units );
+      const int dev = gpu_device_for_thread( i );
+      GpuSensors s;
+      gpu_sensors_read( dev, &s );
       len += snprintf( line + len, sizeof(line) - len, "%sGPU%d %.2f %sH/s",
-                       len ? "  " : "", gpu_device_for_thread( i ), v, units );
+                       len ? "  " : "", dev, v, units );
+      if ( s.temp_c >= 0 )
+         len += snprintf( line + len, sizeof(line) - len, " %dC", s.temp_c );
+      if ( s.power_w > 0 )
+         len += snprintf( line + len, sizeof(line) - len, " %dW", s.power_w );
       if ( ( i % 4 ) == 3 || i == n - 1 )
       {
          applog( LOG_INFO, "%s", line );
          len = 0;
       }
    }
+   if ( n < 2 ) return;
    char units[2] = { 0, 0 };
    scale_hash_for_display( &total, units );
    applog( LOG_INFO, "All %d GPUs: %.2f %sH/s", n, total, units );
@@ -3464,12 +3474,13 @@ void parse_arg(int key, char *arg )
 		char buf[128], *tok, *end;
 		snprintf( buf, sizeof(buf), "%s", arg );
 		gpu_intensity_count = 0;
+		if ( !strcasecmp( buf, "auto" ) ) break;   // adaptive (the default)
 		for ( tok = strtok( buf, "," ); tok; tok = strtok( NULL, "," ) )
 		{
 			v = (int)strtol( tok, &end, 10 );
 			if ( end == tok || *end || v < 8 || v > 26 || gpu_intensity_count >= 16 )
 			{
-				fprintf( stderr, "--gpu-intensity: values must be 8-26: '%s'\n", arg );
+				fprintf( stderr, "--gpu-intensity: values must be 8-26 or 'auto': '%s'\n", arg );
 				exit( 1 );
 			}
 			gpu_intensity_list[ gpu_intensity_count++ ] = v;
@@ -3863,19 +3874,99 @@ int gpu_intensity_for( int thr_id )
    return gpu_intensity_list[ thr_id ];
 }
 
+// ---------------------------------------------------------------------------
+// Adaptive GPU batch sizing (the default; --gpu-intensity N turns it off).
+//
+// Every card, from a GTX 950 to an RTX 5090, and every algo needs a different
+// batch: too small and launch/sync overhead and an under-filled GPU waste
+// hashrate; too large and a new job waits for the batch to finish (stale
+// shares), the desktop stutters, and a multi-second launch can trip the
+// Windows 2 s GPU watchdog (TDR) and reset the driver. So we time each launch
+// and pick the power-of-two batch that takes at most GPU_BATCH_TARGET_MS.
+// Power-of-two steps give natural hysteresis: once settled, a launch takes
+// between half and all of the target. It also follows thermal throttling.
+// ---------------------------------------------------------------------------
+#define GPU_BATCH_TARGET_MS 60.0
+#define GPU_BATCH_START     (1u << 16)
+
+static uint32_t gpu_batch_cur[16];
+
+int gpu_batch_is_auto( void )
+{
+   return gpu_intensity_count == 0;
+}
+
+// Batch for the next launch on worker thr_id. `fixed` is the algo's batch for
+// the configured --gpu-intensity (used as-is when the user set one); `hi` is
+// the largest batch the algo's buffers allow in auto mode (a power of two).
+uint32_t gpu_batch_next( int thr_id, uint32_t fixed, uint32_t hi )
+{
+   if ( !gpu_batch_is_auto() || thr_id < 0 || thr_id >= 16 ) return fixed;
+   uint32_t b = gpu_batch_cur[ thr_id ];
+   if ( b == 0 ) b = GPU_BATCH_START;
+   if ( b > hi ) b = hi;
+   gpu_batch_cur[ thr_id ] = b;
+   return b;
+}
+
+// Report that `nonces` were scanned in `ms` milliseconds on worker thr_id.
+void gpu_batch_record( int thr_id, uint32_t nonces, double ms, uint32_t hi )
+{
+   if ( !gpu_batch_is_auto() || thr_id < 0 || thr_id >= 16 ) return;
+   const uint32_t cur = gpu_batch_cur[ thr_id ];
+   // Short tail launches (end of the nonce range) say little; skip them.
+   if ( cur == 0 || nonces < cur / 2 || ms <= 0. ) return;
+
+   double ideal = (double)nonces * GPU_BATCH_TARGET_MS / ms;
+   uint32_t b = GPU_BATCH_START >> 8;     // floor, 256
+   while ( b < hi && (double)b * 2. <= ideal ) b <<= 1;
+   if ( b > cur * 4u && cur * 4u > cur ) b = cur * 4u;   // ramp at most 4x
+   if ( b > hi ) b = hi;
+   if ( b != cur )
+   {
+      if ( opt_debug )
+         applog( LOG_DEBUG, "GPU #%d: batch %u -> %u (%.1f ms for %u)",
+                 thr_id, cur, b, ms, nonces );
+      gpu_batch_cur[ thr_id ] = b;
+   }
+}
+
+// Monotonic milliseconds, for timing launches.
+double gpu_now_ms( void )
+{
+   static LARGE_INTEGER freq;
+   LARGE_INTEGER t;
+   if ( !freq.QuadPart ) QueryPerformanceFrequency( &freq );
+   QueryPerformanceCounter( &t );
+   return (double)t.QuadPart * 1000.0 / (double)freq.QuadPart;
+}
+
 // A GPU worker that cannot continue (init or kernel failure, e.g. a lost
 // device): log once, then back off so the thread neither spins nor floods
 // the log. The other GPUs keep mining.
+static int gpu_failed[16];
+
 void gpu_worker_failed( int thr_id, const char *what )
 {
-   static int logged[16];
-   if ( thr_id >= 0 && thr_id < 16 && !logged[thr_id] )
+   if ( thr_id >= 0 && thr_id < 16 && !gpu_failed[thr_id] )
    {
-      logged[thr_id] = 1;
+      gpu_failed[thr_id] = 1;
       applog( LOG_ERR, "GPU #%d: %s. This GPU is now idle; the others keep mining.",
               thr_id, what );
    }
    sleep( 5 );
+}
+
+// For the API: non-zero once worker thr_id has failed for good.
+int gpu_worker_is_failed( int thr_id )
+{
+   return thr_id >= 0 && thr_id < 16 && gpu_failed[thr_id];
+}
+
+// For the API: the worker's current batch (0 = not started, or fixed mode).
+uint32_t gpu_batch_current( int thr_id )
+{
+   return ( thr_id >= 0 && thr_id < 16 ) ? gpu_batch_cur[thr_id] : 0;
 }
 
 // Short form "dgbminergpu <algo> <address> --pool URL": the address is the

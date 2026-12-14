@@ -10,17 +10,21 @@ anything ported.
 
 ## Phase 1: build and host loop (no kernel risk)
 
-- [x] Ship SASS for sm_75/80/86/89/90/120 plus compute_120 PTX only. The
-      exe used to target 12 architectures, from Maxwell to Hopper. It went
-      from 40.2 MB to 12.2 MB, and CUDA 13 removes pre-Turing support anyway.
+- [x] Target every consumer card from GTX 900 (sm_52) through RTX 50
+      (sm_120), plus Titan V, A100 and H100, and a compute_120 PTX layer for
+      future cards. One exe covers them all; flexibility beats exe size.
+      Stay on the CUDA 12.x toolkit: 13.x drops sm_52/61/70.
 - [x] Compress the fatbin for size (`--compress-mode=size`, CUDA 12.8+).
 - [ ] Double-buffered launches for odo, sha256d and scrypt. While the GPU runs
       batch N+1, the CPU checks batch N's nonces. Low priority: batches run
       for tens of ms, and the host gap between them is about 0.1 ms, so the
       expected gain is about 1%.
-- [ ] Auto-tune intensity per GPU on first run. Sweep it for about 2 s per
-      step, keep kernel time under 150 ms, and cache the result keyed by GPU
-      name and driver.
+- [x] Adaptive batch size per GPU (default; `--gpu-intensity N` turns it
+      off). Each launch is timed and the next batch is the power of two that
+      takes at most 60 ms. That fills a big card, keeps a small one responsive
+      and far from the 2 s Windows TDR watchdog, and follows thermal
+      throttling. No sweep or cache needed. Applies to odo, sha256d, skein and
+      qubit; scrypt sizes from VRAM.
 
 ## Phase 2: kernels
 
@@ -49,15 +53,18 @@ runs.
 - [ ] Remove the CPU hashing paths that are only for mining (SSE2/AVX
       multi-way code). Keep the scalar CPU hash, which every GPU nonce is
       verified against.
-- [ ] Per-GPU temperature, power and fan through NVML, loaded at runtime from
-      System32.
+- [x] Per-GPU temperature, power, fan and SM clock through NVML, loaded at
+      runtime from System32 and matched to CUDA devices by PCI bus id. Shown
+      in the 60 s log line and the API.
 
 ## Phase 4: GUI-ready API and GUI
 
-- [ ] Localhost HTTP/JSON API in the same shape as xmrig: `GET /1/summary`
-      (per-GPU hashrate, temperature, power, accepted/rejected, pool),
-      `GET/PUT /1/config`, pause/resume. A bearer token is required for
-      writes. HiveOS (`curl | jq`) and Awesome Miner can read this.
+- [x] `GET /1/summary` on the existing API port (`-b 127.0.0.1:4048`): version,
+      algo, uptime, total hashrate, pool url/connected/difficulty, shares,
+      and per GPU: name, sm, VRAM, hashrate, batch, failed, temp, power, fan,
+      clock, hash per watt.
+- [ ] `GET/PUT /1/config`, pause/resume. A bearer token is required for
+      writes.
 - [ ] `config.json` reloads when the file changes.
 - [ ] GUI: Tauri 2 (about 5-10 MB, uses WebView2) runs the miner as a sidecar
       process and polls the API. A miner crash or GPU driver reset can't take

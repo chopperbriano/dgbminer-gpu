@@ -43,6 +43,10 @@ static uint32_t skein_batch_size(int thr_id)
     return 1u << n;
 }
 
+// Largest adaptive batch. The fast kernel has no per-nonce buffer; the legacy
+// one (DGB_SKEIN_LEGACY=1) allocates 64 B per nonce of this, i.e. 2 GB.
+#define SKEIN_AUTO_MAX (1u << 25)
+
 static int g_skein_gpu_inited[16] = { 0 };  // DGB_MAX_GPUS
 
 int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
@@ -63,7 +67,8 @@ int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
             gpu_worker_failed(thr_id, "skein: no device for this worker");
             return 0;
         }
-        if (dgb_skein_gpu_init(thr_id, device_id, skein_batch_size(thr_id)) != 0) {
+        const uint32_t cap = gpu_batch_is_auto() ? SKEIN_AUTO_MAX : skein_batch_size(thr_id);
+        if (dgb_skein_gpu_init(thr_id, device_id, cap) != 0) {
             gpu_worker_failed(thr_id, "skein init failed");
             return 0;
         }
@@ -79,15 +84,16 @@ int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
 
     const uint64_t target64 = ((uint64_t*)ptarget)[3];
 
-    const uint32_t batch = skein_batch_size(thr_id);
     do {
-        uint32_t throughput = batch;
+        uint32_t throughput = gpu_batch_next(thr_id, skein_batch_size(thr_id), SKEIN_AUTO_MAX);
         if ((uint64_t)n + throughput > max_nonce)
             throughput = max_nonce - n;
         if (throughput == 0) break;
 
         uint32_t found[2];
+        const double t0 = gpu_now_ms();
         found[0] = dgb_skein_gpu_scan(thr_id, throughput, n, target64, &found[1]);
+        gpu_batch_record(thr_id, throughput, gpu_now_ms() - t0, SKEIN_AUTO_MAX);
         if (dgb_gpu_check_error()) {
             gpu_worker_failed(thr_id, "skein kernel failed");
             break;

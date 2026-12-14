@@ -62,6 +62,16 @@ int dgb_gpu_check_error(void);
 int gpu_get_info(int idx, char *name_out, int name_len,
                  int *sm_major, int *sm_minor, int *mem_mb);
 
+// Live sensor readings for a physical CUDA device (gpu_nvml.cpp). Fields a
+// card or driver does not report are -1. Returns -1 when NVML is unavailable.
+typedef struct {
+    int temp_c;    // core temperature, C
+    int power_w;   // board power draw, W
+    int fan_pct;   // fan speed, % (-1 on passive cards)
+    int sm_mhz;    // current SM clock, MHz
+} GpuSensors;
+int gpu_sensors_read(int device, GpuSensors *out);
+
 #ifdef __cplusplus
 }
 #endif

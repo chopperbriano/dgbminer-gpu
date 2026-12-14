@@ -4,6 +4,13 @@ A DigiByte miner for **NVIDIA GPUs** (CUDA), Windows x64. GPU kernels for all fi
 DigiByte algorithms: **sha256d**, **scrypt**, **skein**, **qubit**, and **odo** (odocrypt).
 A CPU fallback is built in (`--no-gpu`).
 
+**Supported cards:** GTX 900 series (Maxwell) and newer: GTX 10, GTX 16 / RTX 20,
+RTX 30, RTX 40, RTX 50, Titan V, plus A100/H100. One exe covers them all. Cards
+newer than RTX 50 run through the driver's JIT. Build with the **CUDA 12.x**
+toolkit: CUDA 13 dropped GTX 900/10 support. The NVIDIA driver must be R525
+or newer (R575+ recommended). R580 is the last driver branch for GTX 900/10
+and Titan V, so those cards stay on it.
+
 Derived from [Jongjan88/dgbminergpu](https://github.com/Jongjan88/dgbminergpu) (a cpuminer-opt fork).
 This fork has been ported to build with **MSVC on Windows x64** via **CMake + VSCode**.
 
@@ -70,7 +77,7 @@ Useful options:
 |---|---|
 | `--pool URL` | stratum pool URL (same as `-o`); `stratum+tcp://` or `stratum+tcps://` |
 | `-d 0,2` | use only these GPUs (default: all detected) |
-| `--gpu-intensity N[,N..]` | batch size, 2^N nonces per launch (default 21). Give one value per GPU, in `-d` order, for mixed rigs, e.g. `--gpu-intensity 22,20`. Lower it if a GPU also drives your display and the desktop stutters. sha256d/skein use N+2, qubit N-1 (capped by free VRAM); scrypt sizes itself from VRAM. |
+| `--gpu-intensity N[,N..]` | Usually leave this out. By default (`auto`) each GPU times its launches and picks a batch size that takes about 60 ms. That keeps any card, old or new, busy without stale shares, desktop stutter or Windows driver resets. Pass `N` to fix the batch at 2^N nonces per launch instead, or one value per GPU in `-d` order, e.g. `--gpu-intensity 22,20`. sha256d/skein use N+2, qubit N-1 (capped by free VRAM). scrypt always sizes itself from free VRAM. |
 | `--testnet` | DigiByte testnet (odo key changes daily instead of every 10 days) |
 | `--selftest` | check every algorithm's code on the CPU and on each GPU, then exit |
 | `--no-gpu` | CPU mining |
@@ -78,8 +85,8 @@ Useful options:
 ### Multiple GPUs
 
 Every detected NVIDIA GPU gets its own mining thread and its own slice of the
-nonce space, so cards never duplicate work. Mixed models are fine; use a
-per-GPU `--gpu-intensity` list to tune each one. GPU threads sleep while their
+nonce space, so cards never duplicate work. Mixed models are fine: each GPU
+sizes its own batches automatically. GPU threads sleep while their
 kernel runs (blocking sync), so a multi-GPU rig does not burn one CPU core per
 card. Every 60 seconds the log prints each GPU's hashrate and the rig total. If
 one GPU fails (driver error, out of memory) it logs the error and stops; the
@@ -114,7 +121,7 @@ Example `cpuminer-conf.json`:
     "user": "dgb1qYOURADDRESS.rig1",
     "pass": "x",
     "devices": "0,1",
-    "gpu-intensity": "21,21"
+    "gpu-intensity": "auto"
 }
 ```
 
