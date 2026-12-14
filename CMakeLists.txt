@@ -55,7 +55,6 @@ set(DGB_SOURCES
     api.c
     cpu-miner.c
     malloc-huge.c
-    multialgo.c
     util.c
     net.c
 

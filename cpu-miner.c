@@ -58,7 +58,6 @@
 
 //#include "miner.h"
 #include "algo-gate-api.h"
-#include "multialgo.h"
 #ifdef USE_CUDA
 #include "gpu_manager.h"
 // Declared in gpu/ccminer_compat.h but that header pulls in CUDA runtime
@@ -93,11 +92,7 @@ BOOL  opt_protocol = FALSE;
 BOOL  opt_benchmark = FALSE;
 BOOL  opt_redirect = TRUE;
 BOOL  opt_extranonce = TRUE;
-BOOL  want_longpoll = FALSE;
 BOOL  have_longpoll = FALSE;
-BOOL  have_gbt = TRUE;
-BOOL  allow_getwork = TRUE;
-BOOL  want_stratum = TRUE;    // pretty useless
 BOOL  have_stratum = FALSE;
 BOOL  stratum_down = TRUE;
 BOOL  allow_mininginfo = TRUE;
@@ -105,7 +100,6 @@ BOOL  use_syslog = FALSE;
 BOOL  use_colors = TRUE;
 static BOOL  opt_background = FALSE;
 BOOL  opt_quiet = FALSE;
-BOOL  opt_randomize = FALSE;
 static int opt_retries = -1;
 static int opt_fail_pause = 10;
 static int opt_time_limit = 0;
@@ -128,9 +122,7 @@ static int opt_scantime = 0;
 const int min_scantime = 1;
 //static const BOOL  opt_time = TRUE;
 enum algos opt_algo = ALGO_NULL;
-char* opt_param_key = NULL;
 int opt_param_n = 0;
-int opt_param_r = 0;
 int opt_n_threads = 0;
 static int opt_n_threads_user_set = 0;  // 1 if -t was explicitly passed
 BOOL  opt_sapling = FALSE;
@@ -142,9 +134,6 @@ char *rpc_url = NULL;
 char *rpc_userpass = NULL;
 char *rpc_user, *rpc_pass;
 char *short_url = NULL;
-char *coinbase_address;
-char *opt_data_file = NULL;
-BOOL  opt_verify = FALSE;
 static BOOL  opt_stratum_keepalive = FALSE;
 static struct timeval stratum_keepalive_timer;
 // Stratum typically times out in 5 minutes or 300 seconds
@@ -157,13 +146,8 @@ const int pk_buffer_size_max = 26;
 int pk_buffer_size = 25;
 static unsigned char pk_script[ 26 ] = { 0 };
 static size_t pk_script_size = 0;
-static char coinbase_sig[101] = { 0 };
-char *opt_cert;
-char *opt_proxy;
-long opt_proxy_type;
 struct thr_info *thr_info;
 int work_thr_id;
-int longpoll_thr_id = -1;
 int stratum_thr_id = -1;
 int api_thr_id = -1;
 BOOL  stratum_need_reset = FALSE;
@@ -250,7 +234,6 @@ static __declspec(align(64)) struct work g_work /*__attribute__ ((aligned (64)))
 time_t g_work_time = 0;
 pthread_rwlock_t g_work_lock;
 static BOOL    submit_old = FALSE;
-char*  lp_id;
 
 static void   workio_cmd_free(struct workio_cmd *wc);
 
@@ -1036,19 +1019,6 @@ BOOL  submit_solution( struct work *work, const void *hash,
 //   if ( !opt_quiet && work_restart[ thr->id ].restart )
 //      applog( LOG_INFO, CL_LBL "Share may be stale, submitting anyway..." CL_N );
 
-   // DGB MultiAlgo: skip submit when this block wants a different algo
-   // than we were launched with. Prevents 'high-hash' reject spam.
-   if ( ma_should_skip_submit() )
-   {
-      if ( ma_take_warning_slot() )
-         applog( LOG_WARNING,
-                 "block wants '%s' but miner is running '%s'; skipping submit. "
-                 "Relaunch with -a %s to mine this algo.",
-                 ma_get_block_algo(), algo_names[opt_algo],
-                 ma_get_block_algo() );
-      return FALSE;
-   }
-
    work->sharediff = hash_to_diff( hash );
    if ( likely( submit_work( thr, work ) ) )
    {
@@ -1105,30 +1075,10 @@ static BOOL  wanna_mine(int thr_id)
 {
 	BOOL  state = TRUE;
 
-	if (opt_max_temp > 0.0)
-   {
-		float temp = cpu_temp(0);
-		if (temp > opt_max_temp)
-      {
-         if ( !thr_id && !conditional_state[thr_id] && !opt_quiet )
-           applog(LOG_NOTICE, "CPU temp too high: %.0fC max %.0f, waiting...", temp, opt_max_temp );
-         state = FALSE;
-		}
-	}
 	if (opt_max_diff > 0.0 && net_diff > opt_max_diff)
    {
 		if (!thr_id && !conditional_state[thr_id] && !opt_quiet)
 			applog(LOG_NOTICE, "network diff too high, waiting...");
-		state = FALSE;
-	}
-	if (opt_max_rate > 0.0 && net_hashrate > opt_max_rate)
-   {
-		if (!thr_id && !conditional_state[thr_id] && !opt_quiet)
-      {
-			char rate[32];
-			format_hashrate(opt_max_rate, rate);
-			applog(LOG_NOTICE, "network hashrate too high (%s), waiting...", rate);
-		}
 		state = FALSE;
 	}
   
@@ -2518,8 +2468,6 @@ void parse_arg(int key, char *arg )
 		break;
 	case 1005:  // benchmark
 		opt_benchmark = TRUE;
-		want_longpoll = FALSE;
-		want_stratum = FALSE;
 		have_stratum = FALSE;
 		break;
 	case 1008:  // time-limit
@@ -3037,16 +2985,17 @@ static void tui_paint_header(void)
            "================================================================================"
            CL_WHT);
 
-    // Row 1: title + RPC connection state + log level
+    // Row 1: title + pool connection state + log level
     tui_goto(0, 1);
     tui_clear_row(1);
     {
-        const char *rpc_col = ma_is_disconnected() ? CL_RED : CL_GR2;
-        const char *rpc_txt = ma_is_disconnected() ? "DISCONNECTED"
-                                                   : "CONNECTED   ";
+        const BOOL up = opt_benchmark || stratum.conn != NULL;
+        const char *rpc_col = up ? CL_GR2 : CL_RED;
+        const char *rpc_txt = opt_benchmark ? "BENCHMARK   "
+                            : up ? "CONNECTED   " : "DISCONNECTED";
         tui_writef(" " CL_GRN "dgbminergpu for Windows 1.2" CL_WHT
                " - DigiByte   "
-               "RPC: %s%s" CL_WHT "   "
+               "Pool: %s%s" CL_WHT "   "
                "Level: %s%s" CL_WHT,
                rpc_col, rpc_txt,
                opt_debug ? CL_YL2 : CL_GR2,
@@ -3068,21 +3017,12 @@ static void tui_paint_header(void)
            CL_WHT);
 
     // Row 4: algo + uptime + hash — 8-char labels for colon alignment.
-    // When the node's block wants a different algo than the user's -a,
-    // show " (block wants xxx)" in red after the algo name.
     tui_goto(0, 4);
     tui_clear_row(4);
     {
         char algo_field[40];
         const char *algo_col = CL_WHT;
-        if ( ma_get_mismatch() ) {
-            algo_col = CL_RED;
-            snprintf(algo_field, sizeof algo_field,
-                     "%s (block wants %s)",
-                     algo_name, ma_get_block_algo());
-        } else {
-            snprintf(algo_field, sizeof algo_field, "%s", algo_name);
-        }
+        snprintf(algo_field, sizeof algo_field, "%s", algo_name);
         tui_writef("\033[K " CL_YL2 "%-8s" "%s%-30s" CL_WHT
                CL_YL2 "%-5s" CL_WHT "%-14s"
                CL_YL2 "%-6s" CL_WHT CL_GRN "%s" CL_WHT,
@@ -3653,17 +3593,6 @@ int main(int argc, char *argv[])
          return 1;
 	}
 
-   if ( coinbase_address )
-   {
-      pk_script_size = address_to_script( pk_script, pk_buffer_size,
-                                          coinbase_address );
-      if ( !pk_script_size )
-      {
-         applog(LOG_ERR,"Invalid coinbase address: '%s'", coinbase_address );
-         exit(0);
-      }
-   }
-
 	pthread_mutex_init( &stats_lock, NULL );
    pthread_rwlock_init( &g_work_lock, NULL );
 	pthread_mutex_init( &stratum.sock_lock, NULL );
@@ -3694,18 +3623,6 @@ int main(int argc, char *argv[])
 	signal(SIGINT, signal_handler);
 #else
 	SetConsoleCtrlHandler((PHANDLER_ROUTINE)ConsoleHandler, TRUE);
-	if (opt_background)
-   {
-		HWND hcon = GetConsoleWindow();
-		if (hcon) {
-			// this method also hide parent command line window
-			ShowWindow(hcon, SW_HIDE);
-		} else {
-			HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
-			CloseHandle(h);
-			FreeConsole();
-		}
-	}
 	if (opt_priority > 0)
    {
 		DWORD prio = NORMAL_PRIORITY_CLASS;
