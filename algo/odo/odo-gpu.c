@@ -34,6 +34,14 @@ static uint32_t odo_batch_size(int thr_id)
     return 1u << n;
 }
 
+// Drop this worker's GPU state after a failure; the next call starts over.
+static void odo_forget(int thr_id)
+{
+    dgb_odo_gpu_free(thr_id);
+    g_inited[thr_id] = 0;
+    g_key_valid[thr_id] = 0;
+}
+
 int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
                      uint64_t *hashes_done, struct thr_info *mythr)
 {
@@ -49,6 +57,7 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
     if (!g_inited[thr_id]) {
         int device_id = gpu_device_for_thread(thr_id);
         if (device_id < 0 || dgb_odo_gpu_init(thr_id, device_id) != 0) {
+            odo_forget(thr_id);
             gpu_worker_failed(thr_id, "odo init failed");
             return 0;
         }
@@ -63,6 +72,7 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
     if (!g_key_valid[thr_id] || g_cur_key[thr_id] != key) {
         dgb_odo_build_tables(&g_tables[thr_id], key);
         if (dgb_odo_gpu_set_tables(thr_id, &g_tables[thr_id]) != 0) {
+            odo_forget(thr_id);
             gpu_worker_failed(thr_id, "odo table upload failed");
             return 0;
         }
@@ -110,9 +120,11 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
         int nfound = dgb_odo_gpu_scan(thr_id, throughput, n, found, 8);
         gpu_batch_record(thr_id, throughput, gpu_now_ms() - t0, ODO_AUTO_MAX);
         if (nfound < 0) {
+            odo_forget(thr_id);
             gpu_worker_failed(thr_id, "odo kernel failed");
             break;
         }
+        gpu_worker_ok(thr_id);
 
         for (int k = 0; k < nfound; k++) {
             uint32_t vhdr[20], vhash[8];

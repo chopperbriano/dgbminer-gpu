@@ -77,6 +77,16 @@ extern "C" int dgb_gpu_check_error(void)
     return cudaGetLastError() != cudaSuccess;
 }
 
+// Destroy the device's CUDA context after a failure (sticky errors such as
+// a driver reset / TDR, an illegal address from an unstable overclock), so
+// the worker can start over. Every allocation on it is gone afterwards.
+extern "C" void dgb_gpu_reset_device(int device_id)
+{
+    if (cudaSetDevice(device_id) == cudaSuccess)
+        cudaDeviceReset();
+    cudaGetLastError();
+}
+
 void cudaReportHardwareFailure(int thr_id, cudaError_t error, const char *func)
 {
     fprintf(stderr, "GPU #%d: hardware failure in %s: %s\n",

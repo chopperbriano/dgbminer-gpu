@@ -304,6 +304,7 @@ double   gpu_now_ms( void );
 int      gpu_worker_is_failed( int thr_id );
 uint32_t gpu_batch_current( int thr_id );
 void gpu_worker_failed( int thr_id, const char *what );
+void gpu_worker_ok( int thr_id );
 extern int opt_testnet;
 extern BOOL have_longpoll;
 extern int opt_n_threads;

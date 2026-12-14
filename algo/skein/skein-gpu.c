@@ -74,6 +74,7 @@ int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
         g_auto_max[thr_id] = (leg && *leg && *leg != '0') ? (1u << 23) : (1u << 25);
         const uint32_t cap = gpu_batch_is_auto() ? SKEIN_AUTO_MAX : skein_batch_size(thr_id);
         if (dgb_skein_gpu_init(thr_id, device_id, cap) != 0) {
+            dgb_skein_gpu_free(thr_id);
             gpu_worker_failed(thr_id, "skein init failed");
             return 0;
         }
@@ -100,9 +101,12 @@ int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
         found[0] = dgb_skein_gpu_scan(thr_id, throughput, n, target64, &found[1]);
         gpu_batch_record(thr_id, throughput, gpu_now_ms() - t0, SKEIN_AUTO_MAX);
         if (dgb_gpu_check_error()) {
+            dgb_skein_gpu_free(thr_id);
+            g_skein_gpu_inited[thr_id] = 0;
             gpu_worker_failed(thr_id, "skein kernel failed");
             break;
         }
+        gpu_worker_ok(thr_id);
 
         for (int k = 0; k < 2; k++) {
             if (found[k] == UINT32_MAX) continue;

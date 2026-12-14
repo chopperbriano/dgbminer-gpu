@@ -36,6 +36,7 @@ int scanhash_scrypt_gpu(struct work *work, uint32_t max_nonce,
         char desc[128] = { 0 };
         if (device_id < 0 ||
             dgb_scrypt_gpu_init(thr_id, device_id, N, 1u << cap_log, desc, sizeof(desc)) != 0) {
+            dgb_scrypt_gpu_free(thr_id);
             gpu_worker_failed(thr_id, "scrypt init failed (out of GPU memory?)");
             return 0;
         }
@@ -55,9 +56,12 @@ int scanhash_scrypt_gpu(struct work *work, uint32_t max_nonce,
         uint32_t found[8];
         int nfound = dgb_scrypt_gpu_scan(thr_id, throughput, n, found, 8);
         if (nfound < 0) {
+            dgb_scrypt_gpu_free(thr_id);
+            g_inited[thr_id] = 0;
             gpu_worker_failed(thr_id, "scrypt kernel failed");
             break;
         }
+        gpu_worker_ok(thr_id);
         for (int k = 0; k < nfound; k++) {
             uint32_t hdr[20], vhash[8];
             memcpy(hdr, pdata, 80);

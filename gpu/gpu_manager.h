@@ -56,6 +56,9 @@ int gpu_device_for_thread(int thr_id);
 // Non-zero if a CUDA call on the calling thread failed since the last check.
 int dgb_gpu_check_error(void);
 
+// Destroy device_id's CUDA context so a failed worker can re-initialise.
+void dgb_gpu_reset_device(int device_id);
+
 // Fetch a device's display name, SM version, and memory size. Used by
 // the C host code to format startup log lines via applog. Returns 0
 // on success, -1 if idx is out of range or CUDA is not built-in.

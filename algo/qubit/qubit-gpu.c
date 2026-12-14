@@ -157,6 +157,15 @@ static void qubit_tune_record(int thr_id, int aes, uint32_t nonces, double ms)
            dgb_qubit_aes_name(best), line);
 }
 
+// Drop this worker's GPU state after a failure; the next call starts over
+// (and re-checks and re-times the AES layouts).
+static void qubit_forget(int thr_id)
+{
+    if (g_alloc[thr_id]) dgb_qubit_gpu_free(thr_id);
+    g_alloc[thr_id] = 0;
+    g_inited[thr_id] = 0;
+}
+
 int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
                        uint64_t *hashes_done, struct thr_info *mythr)
 {
@@ -177,6 +186,7 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
         g_batch[thr_id] = dgb_qubit_gpu_fit(device_id, autob ? QUBIT_AUTO_MAX : qubit_want_batch(thr_id));
         if (qubit_alloc(thr_id, device_id,
                         autob ? gpu_batch_next(thr_id, 0, g_batch[thr_id]) : g_batch[thr_id]) != 0) {
+            qubit_forget(thr_id);
             gpu_worker_failed(thr_id, "qubit init failed");
             return 0;
         }
@@ -194,6 +204,7 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
         uint32_t throughput = gpu_batch_next(thr_id, g_batch[thr_id], g_batch[thr_id]);
         if (throughput > g_alloc[thr_id] &&
             qubit_alloc(thr_id, gpu_device_for_thread(thr_id), throughput) != 0) {
+            qubit_forget(thr_id);
             gpu_worker_failed(thr_id, "qubit buffer resize failed (out of GPU memory?)");
             break;
         }
@@ -209,9 +220,11 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
         gpu_batch_record(thr_id, throughput, ms, g_batch[thr_id]);
         qubit_tune_record(thr_id, tuning, throughput, ms);
         if (dgb_gpu_check_error()) {
+            qubit_forget(thr_id);
             gpu_worker_failed(thr_id, "qubit kernel failed");
             break;
         }
+        gpu_worker_ok(thr_id);
 
         for (int k = 0; k < 2; k++) {
             if (found[k] == UINT32_MAX) continue;

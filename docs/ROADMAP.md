@@ -63,6 +63,12 @@ runs.
 - [x] Remove the multi-way CPU hashing for sha256d and scrypt (about 4,800
       lines). `--no-gpu` now uses the scalar reference hashes, the same code
       that checks every GPU share.
+- [x] GPU recovery: on any GPU error (driver reset / TDR, unstable
+      overclock, out of memory) the worker frees its buffers, resets that
+      device's CUDA context and starts over after 5 s, doubling up to 5
+      minutes while it keeps failing. The other GPUs keep mining; the first
+      good batch logs "recovered". Before, a failed GPU stayed idle until
+      the miner was restarted.
 - [x] Per-GPU temperature, power, fan and SM clock through NVML, loaded at
       runtime from System32 and matched to CUDA devices by PCI bus id. Shown
       in the 60 s log line and the API.

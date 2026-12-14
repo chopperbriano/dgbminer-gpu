@@ -1584,7 +1584,6 @@ static void *miner_thread( void *userdata )
        }  // benchmark
    }  // miner_thread loop
 
-out:
 	tq_freeze(mythr->q);
 	return NULL;
 }
@@ -2791,23 +2790,42 @@ double gpu_now_ms( void )
    return (double)t.QuadPart * 1000.0 / (double)freq.QuadPart;
 }
 
-// A GPU worker that cannot continue (init or kernel failure, e.g. a lost
-// device): log once, then back off so the thread neither spins nor floods
-// the log. The other GPUs keep mining.
+// A GPU worker hit an error (init or kernel failure: driver reset / TDR,
+// unstable overclock, out of memory). The algo wrapper has already freed its
+// buffers and forgotten its state; here the device's CUDA context is reset
+// and the worker waits before its next scanhash call re-initialises it:
+// 5 s, doubling with each failure in a row, at most 5 minutes. The other
+// GPUs keep mining. gpu_worker_ok() after a good batch clears the streak.
 static int gpu_failed[16];
+static int gpu_fail_streak[16];
 
 void gpu_worker_failed( int thr_id, const char *what )
 {
-   if ( thr_id >= 0 && thr_id < 16 && !gpu_failed[thr_id] )
-   {
-      gpu_failed[thr_id] = 1;
-      applog( LOG_ERR, "GPU #%d: %s. This GPU is now idle; the others keep mining.",
-              thr_id, what );
-   }
-   sleep( 5 );
+   if ( thr_id < 0 || thr_id >= 16 ) { sleep( 5 ); return; }
+   const int n = ++gpu_fail_streak[thr_id];
+   int wait = 5 << ( n > 7 ? 6 : n - 1 );
+   if ( wait > 300 ) wait = 300;
+   gpu_failed[thr_id] = 1;
+   applog( LOG_ERR, "GPU #%d: %s. Resetting it, retry in %d s (failure %d in a row); "
+           "the others keep mining.", thr_id, what, wait, n );
+#ifdef USE_CUDA
+   const int dev = gpu_device_for_thread( thr_id );
+   if ( dev >= 0 ) dgb_gpu_reset_device( dev );
+#endif
+   sleep( wait );
 }
 
-// For the API: non-zero once worker thr_id has failed for good.
+// After a successful batch: ends a failure streak.
+void gpu_worker_ok( int thr_id )
+{
+   if ( thr_id < 0 || thr_id >= 16 || !gpu_fail_streak[thr_id] ) return;
+   if ( gpu_failed[thr_id] )
+      applog( LOG_NOTICE, "GPU #%d: recovered, mining again", thr_id );
+   gpu_failed[thr_id] = 0;
+   gpu_fail_streak[thr_id] = 0;
+}
+
+// For the API: non-zero while worker thr_id is failed (waiting to retry).
 int gpu_worker_is_failed( int thr_id )
 {
    return thr_id >= 0 && thr_id < 16 && gpu_failed[thr_id];
@@ -3500,7 +3518,6 @@ static void reset_status_region(void) { tui_shutdown(); }
 int main(int argc, char *argv[])
 {
 	struct thr_info *thr;
-	long flags;
 	int i, err;
 
 #if defined(WIN32)
