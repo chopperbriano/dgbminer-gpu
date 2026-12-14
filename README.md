@@ -34,7 +34,7 @@ CMake, Ninja, and MSVC are all included with the VS Build Tools C++ workload.
 1. Open this folder in VSCode.
 2. When prompted, select the **Visual Studio Community/BuildTools 2022 Release - amd64** kit.
 3. Press **F7** (or Ctrl+Shift+P → `CMake: Build`).
-4. The binary lands at `build/dgbminergpuwindows.exe`.
+4. The binary lands at `build/dgbminergpu.exe`.
 
 ### Build from the command line
 
@@ -45,7 +45,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-The resulting `build/dgbminergpuwindows.exe` is a self-contained ~6 MB executable (statically links libcurl, jansson, OpenSSL, pthread).
+The resulting `build/dgbminergpu.exe` is a self-contained ~19 MB executable (all GPU generations included) (statically links libcurl, jansson, OpenSSL, pthread).
 
 ---
 
@@ -55,31 +55,34 @@ The miner connects to **stratum pools only**. Solo mining against a local
 DigiByte node (getblocktemplate / getwork) is not supported.
 
 ```powershell
-# All GPUs mine odo on a pool; your address (optionally .worker) is the username
-.\dgbminergpuwindows.exe odo dgb1qYOURADDRESS --pool stratum+tcp://pool.example:3333
+# dgbminergpu ALGO ADDRESS POOL -- all GPUs, each tuned automatically
+.\dgbminergpu.exe odo dgb1qYOURADDRESS pool.example.com:3333
 
-# Named worker, only GPUs 0 and 2
-.\dgbminergpuwindows.exe skein dgb1qYOURADDRESS.rig1 --pool stratum+tcp://pool.example:3334 -d 0,2
+# Name the rig (ADDRESS.name), use only GPUs 0 and 2, TLS pool
+.\dgbminergpu.exe skein dgb1qYOURADDRESS.rig1 stratum+ssl://pool.example.com:4433 -d 0,2
 ```
 
-`ALGO` is one of `sha256d`, `scrypt`, `skein`, `qubit`, `odo`. The password
-defaults to `x` (override with `-p` if your pool uses it for options).
+`ALGO` is one of `odo`, `qubit`, `skein`, `scrypt`, `sha256d`. `POOL` is
+`host:port` (plain stratum) or a `stratum+tcp://` / `stratum+ssl://` URL;
+`--pool URL` also works. The password defaults to `x` (override with `-p` if
+your pool uses it for options). `--help` lists the common options and
+`--help-all` lists every option.
 
 Check what the miner resolved without connecting:
 
 ```powershell
-.\dgbminergpuwindows.exe odo dgb1qYOURADDRESS --pool stratum+tcp://pool.example:3333 --dry-run
+.\dgbminergpu.exe odo dgb1qYOURADDRESS pool.example.com:3333 --dry-run
 ```
 
 Useful options:
 
 | Option | Meaning |
 |---|---|
-| `--pool URL` | stratum pool URL (same as `-o`); `stratum+tcp://` or `stratum+tcps://` |
 | `-d 0,2` | use only these GPUs (default: all detected) |
-| `--gpu-intensity N[,N..]` | Usually leave this out. By default (`auto`) each GPU times its launches and picks a batch size that takes about 60 ms. That keeps any card, old or new, busy without stale shares, desktop stutter or Windows driver resets. Pass `N` to fix the batch at 2^N nonces per launch instead, or one value per GPU in `-d` order, e.g. `--gpu-intensity 22,20`. sha256d/skein use N+2, qubit N-1 (capped by free VRAM). scrypt always sizes itself from free VRAM. |
+| `-i`, `--gpu-intensity N[,N..]` | Usually leave this out. By default (`auto`) each GPU times its launches and picks a batch size that takes about 60 ms. That keeps any card, old or new, busy without stale shares, desktop stutter or Windows driver resets. Pass `N` to fix the batch at 2^N nonces per launch instead, or one value per GPU in `-d` order, e.g. `--gpu-intensity 22,20`. sha256d/skein use N+2, qubit N-1 (capped by free VRAM). scrypt always sizes itself from free VRAM. |
 | `--testnet` | DigiByte testnet (odo key changes daily instead of every 10 days) |
 | `--selftest` | check every algorithm's code on the CPU and on each GPU, then exit |
+| `-b 4048` | JSON status (hashrate, temperature, power, shares per GPU) at `http://127.0.0.1:4048/1/summary`, for GUIs and rig managers |
 | `--no-gpu` | CPU mining |
 
 ### Multiple GPUs
@@ -95,7 +98,7 @@ others keep mining.
 ### Verify a new build on your GPUs
 
 ```powershell
-.\dgbminergpuwindows.exe --selftest
+.\dgbminergpu.exe --selftest
 ```
 
 The test checks the host-side reference code, then runs every kernel on
@@ -110,7 +113,7 @@ Instead of passing everything on the command line, drop the flags into a
 JSON file and point the miner at it with `-c`:
 
 ```powershell
-.\dgbminergpuwindows.exe -c cpuminer-conf.json
+.\dgbminergpu.exe -c cpuminer-conf.json
 ```
 
 Example `cpuminer-conf.json`:
@@ -136,7 +139,7 @@ Set `DGBMINERGPU_DEBUG=1` to have the miner write a diagnostic trace
 to `dgbminergpu_tui.log` in the current directory:
 
 ```powershell
-$env:DGBMINERGPU_DEBUG=1; .\dgbminergpuwindows.exe -a sha256d ...
+$env:DGBMINERGPU_DEBUG=1; .\dgbminergpu.exe -a sha256d ...
 ```
 
 This captures TUI init state, header repaints, and every log line routed
@@ -159,8 +162,8 @@ Every candidate nonce from the GPU is re-hashed on the CPU before it is submitte
 To compare old and new kernels on your card, run the same benchmark twice:
 
 ```powershell
-.\dgbminergpuwindows.exe -a qubit --benchmark
-$env:DGB_QUBIT_LEGACY=1; .\dgbminergpuwindows.exe -a qubit --benchmark; Remove-Item Env:DGB_QUBIT_LEGACY
+.\dgbminergpu.exe -a qubit --benchmark
+$env:DGB_QUBIT_LEGACY=1; .\dgbminergpu.exe -a qubit --benchmark; Remove-Item Env:DGB_QUBIT_LEGACY
 ```
 
 GPU mining economics: sha256d and scrypt are dominated by ASICs, so GPUs earn

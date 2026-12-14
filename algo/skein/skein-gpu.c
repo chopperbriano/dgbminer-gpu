@@ -12,6 +12,7 @@ extern int gpu_device_for_thread(int thr_id);
 #include "algo/sha/sha256-hash.h"
 
 #include <string.h>
+#include <stdlib.h>
 #include <stdint.h>
 
 // Same CPU reference hash used for host-side verification of GPU results.
@@ -43,9 +44,11 @@ static uint32_t skein_batch_size(int thr_id)
     return 1u << n;
 }
 
-// Largest adaptive batch. The fast kernel has no per-nonce buffer; the legacy
-// one (DGB_SKEIN_LEGACY=1) allocates 64 B per nonce of this, i.e. 2 GB.
-#define SKEIN_AUTO_MAX (1u << 25)
+// Largest adaptive batch. The fast kernel has no per-nonce buffer, so it can
+// grow to 2^25. The legacy one (DGB_SKEIN_LEGACY=1, for A/B runs) allocates
+// 64 B per nonce up front, so it is held to 2^23 (512 MB) to fit 2-3 GB cards.
+static uint32_t g_auto_max[16];
+#define SKEIN_AUTO_MAX (g_auto_max[thr_id])
 
 static int g_skein_gpu_inited[16] = { 0 };  // DGB_MAX_GPUS
 
@@ -67,6 +70,8 @@ int scanhash_skein_gpu(struct work *work, uint32_t max_nonce,
             gpu_worker_failed(thr_id, "skein: no device for this worker");
             return 0;
         }
+        const char *leg = getenv("DGB_SKEIN_LEGACY");
+        g_auto_max[thr_id] = (leg && *leg && *leg != '0') ? (1u << 23) : (1u << 25);
         const uint32_t cap = gpu_batch_is_auto() ? SKEIN_AUTO_MAX : skein_batch_size(thr_id);
         if (dgb_skein_gpu_init(thr_id, device_id, cap) != 0) {
             gpu_worker_failed(thr_id, "skein init failed");

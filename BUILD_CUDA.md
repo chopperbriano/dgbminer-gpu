@@ -42,7 +42,7 @@ cmake -S . -B build -G Ninja ^
 cmake --build build
 ```
 
-The binary lands at `build/dgbminergpuwindows.exe` (~6 MB, fully static,
+The binary lands at `build/dgbminergpu.exe` (~19 MB, fully static,
 no CUDA DLL dependency).
 
 If your installed MSVC is newer than what your CUDA version officially
@@ -54,7 +54,7 @@ VS 2022), add:
 ```
 
 A Visual Studio generator also works (`-G "Visual Studio 17 2022" -A x64`,
-binary at `build/Release/dgbminergpuwindows.exe`) — Ninja is simply faster
+binary at `build/Release/dgbminergpu.exe`) — Ninja is simply faster
 and avoids the VS solution wrapper.
 
 ### Build options
@@ -109,4 +109,4 @@ driver for your GPU from nvidia.com.
 **Runtime DLL missing (`cudart64_*.dll`)**
 Either install the CUDA Toolkit runtime redistributable on the target
 machine, or copy `cudart64_<ver>.dll` from
-`%CUDA_PATH%\bin` next to `dgbminergpuwindows.exe`.
+`%CUDA_PATH%\bin` next to `dgbminergpu.exe`.

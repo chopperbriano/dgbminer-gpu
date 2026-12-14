@@ -244,7 +244,7 @@ static char const short_options[] =
 #ifdef HAVE_SYSLOG_H
 	"S"
 #endif
-	"a:b:Bc:CDd:f:hK:m:n:N:p:Px:qr:R:s:t:T:o:u:O:V";
+	"a:b:Bc:CDd:f:hi:K:m:n:N:p:Px:qr:R:s:t:T:o:u:O:V";
 
 static __declspec(align(64)) struct work g_work /*__attribute__ ((aligned (64)))*/ = {{ 0 }};
 time_t g_work_time = 0;
@@ -3313,7 +3313,7 @@ void show_usage_and_exit(int status)
                 fprintf(stderr, "Try `--help' for more information.\n");
 //		fprintf(stderr, "Try `" PACKAGE_NAME " --help' for more information.\n");
 	else
-		printf(usage);
+		printf(usage_short);
 	exit(status);
 }
 
@@ -3461,6 +3461,9 @@ void parse_arg(int key, char *arg )
 			show_usage_and_exit(1);
 		opt_timeout = v;
 		break;
+	case 1108:  // --help-all
+		printf( usage );
+		exit( 0 );
 	case 1107:  // --dry-run
 		opt_dry_run = 1;
 		break;
@@ -3470,6 +3473,7 @@ void parse_arg(int key, char *arg )
 	case 1104:  // --testnet
 		opt_testnet = 1;
 		break;
+	case 'i':
 	case 1103: { // --gpu-intensity N or N,N,... (one per GPU, -d order)
 		char buf[128], *tok, *end;
 		snprintf( buf, sizeof(buf), "%s", arg );
@@ -3827,8 +3831,8 @@ void parse_config(json_t *config, char *ref)
 static char *opt_payout_addr = NULL;
 
 
-// Accepts options anywhere, plus up to two positional arguments:
-// <algo> and <payout address>. Works whether or not getopt permutes.
+// Accepts options anywhere, plus up to three positional arguments:
+// <algo> <payout address> <pool>. Works whether or not getopt permutes.
 static void parse_cmdline(int argc, char *argv[])
 {
    int key;
@@ -3856,6 +3860,8 @@ static void parse_cmdline(int argc, char *argv[])
          free( opt_payout_addr );
          opt_payout_addr = strdup( pos );
       }
+      else if ( npos == 2 )
+         parse_arg( 'o', pos );   // pool: host:port or a stratum URL
       else
       {
          fprintf( stderr, "%s: unexpected argument -- '%s'\n", argv[0], pos );
@@ -3978,8 +3984,8 @@ static void apply_simple_mode( void )
 
    if ( !short_url )
    {
-      fprintf( stderr, "A pool URL is required, e.g. "
-               "--pool stratum+tcp://host:port\n" );
+      fprintf( stderr, "A pool is required, e.g. "
+               "dgbminergpu odo ADDRESS pool.example.com:3333\n" );
       show_usage_and_exit( 1 );
    }
    if ( !have_stratum )

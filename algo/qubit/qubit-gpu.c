@@ -29,7 +29,21 @@ static uint32_t qubit_want_batch(int thr_id)
 #define QUBIT_AUTO_MAX (1u << 21)
 
 static int      g_inited[16] = { 0 };
-static uint32_t g_batch[16];
+static uint32_t g_batch[16];   // largest batch allowed (fixed size, or auto ceiling)
+static uint32_t g_alloc[16];   // batch the device buffers are sized for
+
+// Size the device buffers for `want` nonces. In auto mode they start small
+// and grow with the batch, so a card that settles at 2^19 nonces holds
+// ~0.6 GB instead of the ~2.5 GB ceiling. The old buffers are freed first,
+// so growing never needs both at once.
+static int qubit_alloc(int thr_id, int device_id, uint32_t want)
+{
+    if (g_alloc[thr_id]) dgb_qubit_gpu_free(thr_id);
+    g_alloc[thr_id] = 0;
+    if (dgb_qubit_gpu_init(thr_id, device_id, want) != 0) return -1;
+    g_alloc[thr_id] = want;
+    return 0;
+}
 
 int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
                        uint64_t *hashes_done, struct thr_info *mythr)
@@ -47,10 +61,10 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
             gpu_worker_failed(thr_id, "qubit: no device for this worker");
             return 0;
         }
-        // g_batch = the allocated batch: fixed size, or the auto-mode ceiling.
-        const uint32_t want = gpu_batch_is_auto() ? QUBIT_AUTO_MAX : qubit_want_batch(thr_id);
-        g_batch[thr_id] = dgb_qubit_gpu_fit(device_id, want);
-        if (dgb_qubit_gpu_init(thr_id, device_id, g_batch[thr_id]) != 0) {
+        const int autob = gpu_batch_is_auto();
+        g_batch[thr_id] = dgb_qubit_gpu_fit(device_id, autob ? QUBIT_AUTO_MAX : qubit_want_batch(thr_id));
+        if (qubit_alloc(thr_id, device_id,
+                        autob ? gpu_batch_next(thr_id, 0, g_batch[thr_id]) : g_batch[thr_id]) != 0) {
             gpu_worker_failed(thr_id, "qubit init failed");
             return 0;
         }
@@ -65,6 +79,11 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
 
     do {
         uint32_t throughput = gpu_batch_next(thr_id, g_batch[thr_id], g_batch[thr_id]);
+        if (throughput > g_alloc[thr_id] &&
+            qubit_alloc(thr_id, gpu_device_for_thread(thr_id), throughput) != 0) {
+            gpu_worker_failed(thr_id, "qubit buffer resize failed (out of GPU memory?)");
+            break;
+        }
         if ((uint64_t)n + throughput > max_nonce)
             throughput = max_nonce - n;
         if (throughput == 0) break;

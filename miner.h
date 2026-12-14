@@ -650,18 +650,42 @@ static const char* const algo_names[] = {
 const char* algo_name( enum algos a );
 
 
-static char const usage[] = "\
-Usage: dgbminergpuwindows ALGO ADDRESS --pool URL [OPTIONS]\n\
+// Shown by --help: only what a home miner needs. --help-all shows `usage`.
+static char const usage_short[] = "\
+Usage: dgbminergpu ALGO ADDRESS POOL [OPTIONS]\n\
 \n\
-  dgbminergpuwindows odo dgb1q... --pool stratum+tcp://host:port\n\
+  dgbminergpu odo dgb1qYOURADDRESS pool.example.com:3333\n\
+  dgbminergpu qubit dgb1qYOURADDRESS.rig1 stratum+ssl://pool.example.com:4433\n\
+\n\
+  ALGO      odo, qubit, skein, scrypt or sha256d\n\
+  ADDRESS   your DigiByte address; add .name to name this rig on the pool\n\
+  POOL      host:port, or a stratum+tcp:// or stratum+ssl:// URL\n\
+\n\
+Every NVIDIA GPU is used and each one tunes its own batch size.\n\
+\n\
+Common options:\n\
+  -d, --devices=0,2       use only these GPUs (default: all)\n\
+  -i, --gpu-intensity=N   fix the batch at 2^N nonces (default: auto)\n\
+  -p, --pass=X            pool password, e.g. d=8 to request a difficulty\n\
+  -b, --api-bind=PORT     JSON status at http://127.0.0.1:PORT/1/summary\n\
+  -c, --config=FILE       read these options from a JSON file\n\
+      --benchmark         measure hashrate offline (no pool needed)\n\
+      --selftest          check every GPU against the CPU, then exit\n\
+      --dry-run           show the pool, user and password, then exit\n\
+      --no-gpu            mine on the CPU instead\n\
+      --help-all          list every option\n\
+";
+
+static char const usage[] = "\
+Usage: dgbminergpu ALGO ADDRESS POOL [OPTIONS]\n\
 \n\
   ALGO:     sha256d, scrypt, skein, qubit, odo\n\
   ADDRESS:  your DigiByte address, used as the pool username\n\
             (most pools accept ADDRESS.workername)\n\
-  URL:      stratum+tcp://host:port or stratum+ssl://host:port\n\
+  POOL:     host:port, stratum+tcp://host:port or stratum+ssl://host:port\n\
             (solo mining against a local node is not supported)\n\
 \n\
-Options:\n\
+All options:\n\
       --pool=URL        stratum pool URL (same as -o)\n\
       --dry-run         show the resolved connection settings and exit\n\
   -a, --algo=ALGO       specify the Digibyte algorithm to use\n\
@@ -695,7 +719,7 @@ Options:\n\
       --no-color        disable colored output\n\
       --no-gpu          disable GPU mining (use CPU path for all algos)\n\
   -d, --devices=N[,N..] CUDA device ordinals to use (default: all detected)\n\
-      --gpu-intensity=N[,N..]|auto  GPU batch size = 2^N nonces/scan (8-26).\n\
+  -i, --gpu-intensity=N[,N..]|auto  GPU batch size = 2^N nonces/scan (8-26).\n\
                         Default auto: sized per GPU so a launch takes ~60 ms.\n\
                         One value per GPU (in -d order) for mixed rigs.\n\
                         Higher = more hashrate up to a per-card knee; lower it\n\
@@ -793,6 +817,7 @@ static struct option const options[] = {
         { "selftest", 0, NULL, 1105 },
         { "pool", 1, NULL, 1106 },
         { "dry-run", 0, NULL, 1107 },
+        { "help-all", 0, NULL, 1108 },
         { "version", 0, NULL, 'V' },
         { 0, 0, 0, 0 }
 };

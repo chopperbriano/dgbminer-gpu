@@ -152,7 +152,7 @@ if(WITH_CUDA)
 endif()
 
 add_executable(dgbminergpu ${DGB_SOURCES})
-set_target_properties(dgbminergpu PROPERTIES OUTPUT_NAME "dgbminergpuwindows")
+set_target_properties(dgbminergpu PROPERTIES OUTPUT_NAME "dgbminergpu")
 
 if(WITH_CUDA)
     target_compile_definitions(dgbminergpu PRIVATE USE_CUDA=1)
