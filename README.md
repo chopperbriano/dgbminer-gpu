@@ -141,13 +141,20 @@ through the scrolling region — useful if the TUI is misbehaving.
 
 | Algo | Kernel | Notes |
 |---|---|---|
-| **odo** | `gpu/odo/odocrypt_gpu.cu` | S-boxes staged in shared memory (constant memory serializes data-dependent lookups); state in registers; funnel-shift rotations. Key interval 10 days on mainnet, 1 day on testnet. |
+| **odo** | `gpu/odo/odocrypt_gpu.cu` | S-boxes staged in shared memory (constant memory serializes data-dependent lookups); state in registers; funnel-shift rotations, with per-epoch rotation amounts handled by one warp-uniform branch per rotation instead of per-word selects. Key interval 10 days on mainnet, 1 day on testnet. |
 | **sha256d** | `gpu/sha256/sha256d_gpu.cu` | Midstate, first 3 rounds of block 2, and W16/W17 precomputed per header; K constants as immediates; second hash stops after round 60. |
 | **scrypt** | `gpu/scrypt/scrypt_gpu.cu` | PBKDF2 and ROMix fully on the GPU; batch from occupancy, lookup gap (1/2/4/8) picked from free VRAM. |
-| **skein** | `gpu/skein/cuda_skeincoin.cu` | Fused Skein-512 + SHA-256 kernel (ccminer). |
-| **qubit** | `gpu/qubit/*.cu` | luffa → cubehash → shavite → simd → echo (ccminer x11 kernels). |
+| **skein** | `gpu/skein/fast/sf_skein.cu` | Fused Skein-512 + SHA-256 kernel from alexis78/ccminer: nonce-independent key schedule and part of round 1 precomputed on the host, early exit on the last SHA-256 word. `DGB_SKEIN_LEGACY=1` switches back to the tpruvot kernel. |
+| **qubit** | `gpu/qubit/fast/*.cu` | alexis78/ccminer kernels: 3 launches instead of 5 (luffa-80 with midstate, fused cubehash+shavite, fused simd+echo with the target test folded into echo's last round). `DGB_QUBIT_LEGACY=1` switches back to the 5-kernel tpruvot pipeline. |
 
 Every candidate nonce from the GPU is re-hashed on the CPU before it is submitted.
+
+To compare old and new kernels on your card, run the same benchmark twice:
+
+```powershell
+.\dgbminergpuwindows.exe -a qubit --benchmark
+$env:DGB_QUBIT_LEGACY=1; .\dgbminergpuwindows.exe -a qubit --benchmark; Remove-Item Env:DGB_QUBIT_LEGACY
+```
 
 GPU mining economics: sha256d and scrypt are dominated by ASICs, so GPUs earn
 little on them. odo is designed to resist ASICs and is the best fit for a GPU,

@@ -167,22 +167,44 @@ ODO_HD void odo_apply_sboxes(uint64_t s[ODO_STATE_SIZE],
 }
 
 // next[i] = s[i+1] ^ XOR_j rotl(s[i], R[j])
+//
+// The rotation amounts are the same for every thread (per-epoch constants),
+// so the loop runs j-outer: one warp-uniform branch per rotation picks
+// whether the 32-bit halves swap (R[j] >= 32), and each word then needs only
+// two funnel shifts. Looping i-outer with odo_rotl64 costs two extra selects
+// per word and rotation (120 per round).
 ODO_HD void odo_apply_rotations(uint64_t s[ODO_STATE_SIZE])
 {
-    uint32_t r[ODO_ROTATION_COUNT];
-    #pragma unroll
-    for (int j = 0; j < ODO_ROTATION_COUNT; j++) r[j] = (uint32_t)ODO_U.rotations[j];
-
-    uint64_t n[ODO_STATE_SIZE];
+    uint32_t lo[ODO_STATE_SIZE], hi[ODO_STATE_SIZE];
+    uint32_t nlo[ODO_STATE_SIZE], nhi[ODO_STATE_SIZE];
     #pragma unroll
     for (int i = 0; i < ODO_STATE_SIZE; i++) {
-        uint64_t v = s[(i + 1) % ODO_STATE_SIZE];
-        #pragma unroll
-        for (int j = 0; j < ODO_ROTATION_COUNT; j++) v ^= odo_rotl64(s[i], r[j]);
-        n[i] = v;
+        lo[i] = (uint32_t)s[i];
+        hi[i] = (uint32_t)(s[i] >> 32);
+        nlo[i] = (uint32_t)s[(i + 1) % ODO_STATE_SIZE];
+        nhi[i] = (uint32_t)(s[(i + 1) % ODO_STATE_SIZE] >> 32);
+    }
+
+    #pragma unroll
+    for (int j = 0; j < ODO_ROTATION_COUNT; j++) {
+        const uint32_t r = (uint32_t)ODO_U.rotations[j];
+        if (r & 32) {
+            #pragma unroll
+            for (int i = 0; i < ODO_STATE_SIZE; i++) {
+                nhi[i] ^= odo_fsl(hi[i], lo[i], r);
+                nlo[i] ^= odo_fsl(lo[i], hi[i], r);
+            }
+        } else {
+            #pragma unroll
+            for (int i = 0; i < ODO_STATE_SIZE; i++) {
+                nhi[i] ^= odo_fsl(lo[i], hi[i], r);
+                nlo[i] ^= odo_fsl(hi[i], lo[i], r);
+            }
+        }
     }
     #pragma unroll
-    for (int i = 0; i < ODO_STATE_SIZE; i++) s[i] = n[i];
+    for (int i = 0; i < ODO_STATE_SIZE; i++)
+        s[i] = ((uint64_t)nhi[i] << 32) | nlo[i];
 }
 
 ODO_HD void odo_encrypt(uint64_t s[ODO_STATE_SIZE],

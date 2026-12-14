@@ -4,6 +4,9 @@
 #include <cuda_runtime.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <mutex>
 
 #include "ccminer_compat.h"
 #include "cuda_helper.h"
@@ -31,10 +34,32 @@ void x11_echo512_cpu_init(int thr_id, uint32_t threads);
 void x11_echo512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t startNounce,
                              uint32_t *d_nonceVector, uint32_t *d_hash, int order);
 
+// Fast path: alexis78/ccminer kernels (gpu/qubit/fast), 3 launches instead
+// of 5, with the 64-bit target test fused into the final echo round.
+void qf_qubit_luffa512_cpu_setBlock_80(void *pdata);
+void qf_qubit_luffa512_cpu_hash_80(int thr_id, uint32_t threads, uint32_t startNounce,
+                                   uint32_t *d_outputHash);
+void qf_x11_cubehash_shavite512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t *d_hash);
+void qf_x11_simd_echo_512_cpu_init(int thr_id, uint32_t threads);
+void qf_x11_simd_echo_512_cpu_free(int thr_id);
+void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_t *d_hash,
+                                           uint32_t *d_resNonce, const uint64_t target);
+
 // cuda_check_cpu_* come from cuda_helper.h.
 
 static uint32_t *g_d_hash[MAX_GPUS] = { NULL };
 static int       g_init[MAX_GPUS]   = { 0 };
+static int       g_legacy[MAX_GPUS] = { 0 };     // 1 = tpruvot 5-kernel path
+static uint32_t *g_d_res[MAX_GPUS]  = { NULL };  // fast path: 2 thread offsets
+static uint32_t *g_h_res[MAX_GPUS]  = { NULL };  // pinned
+static uint64_t  g_target64[MAX_GPUS];           // target words 6..7
+
+// DGB_QUBIT_LEGACY=1 selects the old 5-kernel pipeline (for A/B benchmarks).
+static int qubit_want_legacy(void)
+{
+    const char *e = getenv("DGB_QUBIT_LEGACY");
+    return e && *e && *e != '0';
+}
 
 extern "C" int dgb_qubit_gpu_init(int thr_id, int device_id, uint32_t throughput)
 {
@@ -45,13 +70,25 @@ extern "C" int dgb_qubit_gpu_init(int thr_id, int device_id, uint32_t throughput
                 thr_id, device_id, cudaGetErrorString(err));
         return -1;
     }
+    // The fused fast kernels have no bounds check: whole 256-thread blocks only.
+    if (throughput < 256 || (throughput & 255) != 0) {
+        fprintf(stderr, "GPU #%d: qubit batch %u must be a multiple of 256\n", thr_id, throughput);
+        return -1;
+    }
+    g_legacy[thr_id] = qubit_want_legacy();
     CUDA_SAFE_CALL(cudaMalloc(&g_d_hash[thr_id], 64 * (size_t)throughput));
-    qubit_luffa512_cpu_init(thr_id, throughput);
-    x11_cubehash512_cpu_init(thr_id, throughput);
-    x11_shavite512_cpu_init(thr_id, throughput);
-    x11_simd512_cpu_init(thr_id, throughput);
-    x11_echo512_cpu_init(thr_id, throughput);
-    cuda_check_cpu_init(thr_id, throughput);
+    if (g_legacy[thr_id]) {
+        qubit_luffa512_cpu_init(thr_id, throughput);
+        x11_cubehash512_cpu_init(thr_id, throughput);
+        x11_shavite512_cpu_init(thr_id, throughput);
+        x11_simd512_cpu_init(thr_id, throughput);
+        x11_echo512_cpu_init(thr_id, throughput);
+        cuda_check_cpu_init(thr_id, throughput);
+    } else {
+        qf_x11_simd_echo_512_cpu_init(thr_id, throughput);
+        CUDA_SAFE_CALL(cudaMalloc(&g_d_res[thr_id], 2 * sizeof(uint32_t)));
+        CUDA_SAFE_CALL(cudaMallocHost(&g_h_res[thr_id], 2 * sizeof(uint32_t)));
+    }
     CUDA_SAFE_CALL(cudaDeviceSynchronize());
     if (cudaGetLastError() != cudaSuccess) return -1;
     g_init[thr_id] = 1;
@@ -64,19 +101,33 @@ extern "C" void dgb_qubit_gpu_free(int thr_id)
     cudaDeviceSynchronize();
     if (g_d_hash[thr_id]) cudaFree(g_d_hash[thr_id]);
     g_d_hash[thr_id] = NULL;
-    x11_simd512_cpu_free(thr_id);
-    cuda_check_cpu_free(thr_id);
+    if (g_legacy[thr_id]) {
+        x11_simd512_cpu_free(thr_id);
+        cuda_check_cpu_free(thr_id);
+    } else {
+        qf_x11_simd_echo_512_cpu_free(thr_id);
+        cudaFree(g_d_res[thr_id]);     g_d_res[thr_id] = NULL;
+        cudaFreeHost(g_h_res[thr_id]); g_h_res[thr_id] = NULL;
+    }
     g_init[thr_id] = 0;
 }
 
-extern "C" void dgb_qubit_gpu_set_block_80(int /*thr_id*/, const void *pdata80)
+// Both luffa setBlock implementations stage the header in a single static
+// host buffer before copying it to the current device, so GPU threads must
+// not run them concurrently.
+static std::mutex g_setblock_mtx;
+
+extern "C" void dgb_qubit_gpu_set_block_80(int thr_id, const void *pdata80)
 {
-    qubit_luffa512_cpu_setBlock_80((void*)pdata80);
+    std::lock_guard<std::mutex> lock(g_setblock_mtx);
+    if (g_legacy[thr_id]) qubit_luffa512_cpu_setBlock_80((void*)pdata80);
+    else                  qf_qubit_luffa512_cpu_setBlock_80((void*)pdata80);
 }
 
-extern "C" void dgb_qubit_gpu_set_target(int /*thr_id*/, const void *ptarget)
+extern "C" void dgb_qubit_gpu_set_target(int thr_id, const void *ptarget)
 {
-    cuda_check_cpu_setTarget(ptarget);
+    if (g_legacy[thr_id]) cuda_check_cpu_setTarget(ptarget);
+    else                  memcpy(&g_target64[thr_id], (const uint32_t*)ptarget + 6, 8);
 }
 
 // Device memory per nonce: 64 B hash + simd's 1024 B temp + 128 B state.
@@ -99,8 +150,30 @@ extern "C" uint32_t dgb_qubit_gpu_fit(int device_id, uint32_t want)
 extern "C" uint32_t dgb_qubit_gpu_scan(int thr_id, uint32_t throughput,
                                        uint32_t startNonce, uint32_t *secNonce)
 {
-    int order = 0;
     *secNonce = UINT32_MAX;
+    if (!g_legacy[thr_id]) {
+        uint32_t *res = g_h_res[thr_id];
+        // The fused kernels only run whole 256-thread blocks. A short final
+        // batch is rounded up (it never exceeds the allocated batch) and hits
+        // past the requested range are dropped, so this GPU never submits a
+        // nonce from a neighbouring GPU's slice.
+        const uint32_t launch = (throughput + 255u) & ~255u;
+        cudaMemsetAsync(g_d_res[thr_id], 0xff, 2 * sizeof(uint32_t));
+        qf_qubit_luffa512_cpu_hash_80(thr_id, launch, startNonce, g_d_hash[thr_id]);
+        qf_x11_cubehash_shavite512_cpu_hash_64(thr_id, launch, g_d_hash[thr_id]);
+        qf_x11_simd_echo512_cpu_hash_64_final(thr_id, launch, g_d_hash[thr_id],
+                                              g_d_res[thr_id], g_target64[thr_id]);
+        if (cudaMemcpy(res, g_d_res[thr_id], 2 * sizeof(uint32_t),
+                       cudaMemcpyDeviceToHost) != cudaSuccess)
+            return UINT32_MAX;              // caller checks dgb_gpu_check_error()
+        uint32_t r0 = res[0], r1 = res[1];
+        if (r0 >= throughput) { r0 = r1; r1 = UINT32_MAX; }
+        if (r0 >= throughput) return UINT32_MAX;
+        if (r1 < throughput && r1 != r0) *secNonce = startNonce + r1;
+        return startNonce + r0;
+    }
+
+    int order = 0;
     qubit_luffa512_cpu_hash_80(thr_id, throughput, startNonce, g_d_hash[thr_id], order++);
     x11_cubehash512_cpu_hash_64(thr_id, throughput, startNonce, NULL, g_d_hash[thr_id], order++);
     x11_shavite512_cpu_hash_64(thr_id, throughput, startNonce, NULL, g_d_hash[thr_id], order++);

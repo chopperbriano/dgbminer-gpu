@@ -11,6 +11,7 @@
 #include <cuda_runtime.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "ccminer_compat.h"
 #include "cuda_helper.h"
@@ -29,6 +30,13 @@ void skeincoin_setBlock_80(int thr_id, void *pdata);
 uint32_t skeincoin_hash_sm5(int thr_id, uint32_t threads,
                             uint32_t startNounce, int swap,
                             uint64_t target64, uint32_t *secNonce);
+
+// Defined in fast/sf_skein.cu: alexis78's fused kernel with a deeper host
+// precompute (key schedule that doesn't depend on the nonce, plus part of
+// round 1) and a 32-bit early exit on the last SHA-256 word.
+void sf_skeincoin_setBlock_80(int thr_id, void *pdata);
+void sf_skeincoin_scan(uint32_t threads, uint32_t startNonce, uint32_t *d_res, uint32_t target7);
+#define SF_MAX_RESULTS 16
 
 // cuda_check_cpu_* and cuda_check_hash come from cuda_helper.h (included
 // transitively via cuda_vectors.h or directly below).
@@ -220,6 +228,17 @@ static uint32_t *g_d_hash[MAX_GPUS] = { NULL };
 static int       g_init[MAX_GPUS]   = { 0 };
 static int       g_sm5[MAX_GPUS]    = { 0 };
 
+static int       g_fast[MAX_GPUS]  = { 0 };     // 1 = alexis78 kernel
+static uint32_t *g_d_sres[MAX_GPUS] = { NULL };  // fast path: count + nonces
+static uint32_t *g_h_sres[MAX_GPUS] = { NULL };  // pinned
+
+// DGB_SKEIN_LEGACY=1 selects the tpruvot kernel (for A/B benchmarks).
+static int skein_want_legacy(void)
+{
+    const char *e = getenv("DGB_SKEIN_LEGACY");
+    return e && *e && *e != '0';
+}
+
 extern "C" int dgb_skein_gpu_init(int thr_id, int device_id, uint32_t throughput)
 {
     if (g_init[thr_id]) return 0;
@@ -236,7 +255,12 @@ extern "C" int dgb_skein_gpu_init(int thr_id, int device_id, uint32_t throughput
     int dev_id = device_map[thr_id];
     g_sm5[thr_id] = (device_sm[dev_id] >= 500) ? 1 : 0;
 
-    if (g_sm5[thr_id]) {
+    g_fast[thr_id] = g_sm5[thr_id] && !skein_want_legacy();
+
+    if (g_fast[thr_id]) {
+        CUDA_SAFE_CALL(cudaMalloc(&g_d_sres[thr_id], SF_MAX_RESULTS * sizeof(uint32_t)));
+        CUDA_SAFE_CALL(cudaMallocHost(&g_h_sres[thr_id], SF_MAX_RESULTS * sizeof(uint32_t)));
+    } else if (g_sm5[thr_id]) {
         skeincoin_init(thr_id);
     } else {
         CUDA_SAFE_CALL(cudaMalloc(&g_d_hash[thr_id], 64 * (size_t)throughput));
@@ -254,7 +278,10 @@ extern "C" void dgb_skein_gpu_free(int thr_id)
 {
     if (!g_init[thr_id]) return;
     cudaDeviceSynchronize();
-    if (g_sm5[thr_id]) {
+    if (g_fast[thr_id]) {
+        cudaFree(g_d_sres[thr_id]);     g_d_sres[thr_id] = NULL;
+        cudaFreeHost(g_h_sres[thr_id]); g_h_sres[thr_id] = NULL;
+    } else if (g_sm5[thr_id]) {
         skeincoin_free(thr_id);
     } else {
         if (g_d_hash[thr_id]) cudaFree(g_d_hash[thr_id]);
@@ -267,7 +294,9 @@ extern "C" void dgb_skein_gpu_free(int thr_id)
 
 extern "C" void dgb_skein_gpu_set_block_80(int thr_id, const void *pdata80)
 {
-    if (g_sm5[thr_id]) {
+    if (g_fast[thr_id]) {
+        sf_skeincoin_setBlock_80(thr_id, (void*)pdata80);
+    } else if (g_sm5[thr_id]) {
         skeincoin_setBlock_80(thr_id, (void*)pdata80);
     } else {
         skein512_cpu_setBlock_80((void*)pdata80);
@@ -291,6 +320,18 @@ extern "C" uint32_t dgb_skein_gpu_scan(int thr_id, uint32_t throughput,
                                        uint32_t *secNonce)
 {
     *secNonce = UINT32_MAX;
+    if (g_fast[thr_id]) {
+        uint32_t *res = g_h_sres[thr_id];
+        cudaMemsetAsync(g_d_sres[thr_id], 0, sizeof(uint32_t));
+        sf_skeincoin_scan(throughput, startNonce, g_d_sres[thr_id], (uint32_t)(target64 >> 32));
+        if (cudaMemcpy(res, g_d_sres[thr_id], SF_MAX_RESULTS * sizeof(uint32_t),
+                       cudaMemcpyDeviceToHost) != cudaSuccess)
+            return UINT32_MAX;              // caller checks dgb_gpu_check_error()
+        // res[0] counts hits on word 7 alone; the caller re-checks each on the CPU.
+        if (res[0] == 0) return UINT32_MAX;
+        if (res[0] >= 2) *secNonce = res[2];
+        return res[1];
+    }
     if (g_sm5[thr_id]) {
         return skeincoin_hash_sm5(thr_id, throughput, startNonce, 1,
                                   target64, secNonce);
