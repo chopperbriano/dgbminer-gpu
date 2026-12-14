@@ -24,6 +24,25 @@ void dgb_scrypt_gpu_set_block_80(int thr_id, const uint32_t pdata[20],
 // word 7) and returns how many, or -1 on a CUDA error.
 int  dgb_scrypt_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
                          uint32_t *nonces, int max_nonces);
+// Scratchpad layouts (see scrypt_gpu.cu): 0 "thread", 1 "warp" (default
+// after init). Both share the allocation; switch any time between scans.
+#define DGB_SCRYPT_LAYOUTS 2
+int  dgb_scrypt_gpu_set_layout(int thr_id, int layout);   // 0, or -1 if unusable
+int  dgb_scrypt_gpu_layout(int thr_id);
+// Layout the next init sizes its batch (one resident wave) for; -1 = the
+// smaller wave of the two (default).
+void dgb_scrypt_gpu_prefer_layout(int thr_id, int layout);
+// Resident ROMix blocks per SM for layout (-1: smaller of both), at the
+// worker's lookup gap. 0 before init.
+int  dgb_scrypt_gpu_occupancy(int thr_id, int layout);
+const char *dgb_scrypt_layout_name(int layout);
+int  dgb_scrypt_layout_parse(const char *s);   // name or digit; -1 if unknown
+// Check path: hashes throughput nonces from startNonce and writes hash
+// word 7 (LE, the word compared with the target) of each to h7_out.
+// Returns the count, or -1 on a CUDA error.
+int  dgb_scrypt_gpu_check(int thr_id, uint32_t throughput, uint32_t startNonce,
+                          uint32_t *h7_out);
+
 // The kernel's hashing code run on the host (validation). out = 8 LE words.
 void dgb_scrypt_hash_emul(const uint32_t pdata[20], uint32_t N, uint32_t gap,
                           uint32_t out[8]);

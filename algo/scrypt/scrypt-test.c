@@ -77,24 +77,47 @@ int dgb_scrypt_selftest_device(int thr, int dev)
         fprintf(stdout, "  scrypt:  init FAIL\n");
         return 1;
     }
-    uint32_t hdr[20], target[8];
-    for (int i = 0; i < 20; i++) hdr[i] = srng();
-    for (int i = 0; i < 7; i++) target[i] = 0xffffffffu;
-    target[7] = 0x00ffffffu;   // ~1 hit per 256 hashes
-    dgb_scrypt_gpu_set_block_80(thr, hdr, target);
-    uint32_t found[8];
-    int nf = dgb_scrypt_gpu_scan(thr, dgb_scrypt_gpu_batch(thr), 777u, found, 8);
-    int good = 0;
-    for (int k = 0; k < nf; k++) {
-        uint32_t vh[8];
-        hdr[19] = found[k];
-        dgb_scrypt_ref_header(hdr, 1024, vh);
-        good += (vh[7] <= target[7]);
+    fprintf(stdout, "  scrypt:  %s\n", desc);
+    const uint32_t batch = dgb_scrypt_gpu_batch(thr);
+    uint32_t *h7 = (uint32_t *)malloc((size_t)batch * 4);
+    for (int lay = 0; lay < DGB_SCRYPT_LAYOUTS; lay++) {
+        uint32_t hdr[20], target[8];
+        for (int i = 0; i < 20; i++) hdr[i] = srng();
+        for (int i = 0; i < 7; i++) target[i] = 0xffffffffu;
+        target[7] = 0x00ffffffu;   // ~1 hit per 256 hashes
+        if (dgb_scrypt_gpu_set_layout(thr, lay) != 0) {
+            fprintf(stdout, "  scrypt/%-6s not available on this GPU\n", dgb_scrypt_layout_name(lay));
+            continue;
+        }
+        dgb_scrypt_gpu_set_block_80(thr, hdr, target);
+
+        // Every lane position: hash word 7 of 64 nonces across the batch.
+        int match = 0, total = 0;
+        if (h7 && dgb_scrypt_gpu_check(thr, batch, 1000u, h7) == (int)batch) {
+            for (uint32_t s = 0; s < 64; s++, total++) {
+                uint32_t i = s * (batch / 64) + (s % 32), ref[8];
+                if (i >= batch) i = batch - 1 - (s % 32);
+                hdr[19] = 1000u + i;
+                dgb_scrypt_ref_header(hdr, 1024, ref);
+                match += (ref[7] == h7[i]);
+            }
+        }
+        // The mining kernels: every candidate must pass on the CPU.
+        uint32_t found[8];
+        int nf = dgb_scrypt_gpu_scan(thr, batch, 777u, found, 8);
+        int good = 0;
+        for (int k = 0; k < nf; k++) {
+            uint32_t vh[8];
+            hdr[19] = found[k];
+            dgb_scrypt_ref_header(hdr, 1024, vh);
+            good += (vh[7] <= target[7]);
+        }
+        int ok = total == 64 && match == total && nf > 0 && good == nf;
+        fprintf(stdout, "  scrypt/%-6s hashes %d/%d match, %d candidates, %d pass CPU check  %s\n",
+                dgb_scrypt_layout_name(lay), match, total, nf, good, ok ? "OK" : "FAIL");
+        failures += !ok;
     }
-    int ok = nf > 0 && good == nf;
-    fprintf(stdout, "  scrypt:  mining kernels (%s): %d candidates, %d pass CPU check  %s\n",
-            desc, nf, good, ok ? "OK" : "FAIL");
-    failures += !ok;
+    free(h7);
     dgb_scrypt_gpu_free(thr);
     return failures;
 }
