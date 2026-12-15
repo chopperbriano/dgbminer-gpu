@@ -118,7 +118,7 @@ ul.pools li span.url { flex: 1; overflow-wrap: anywhere; }
     <div class="scroll"><table>
       <thead><tr><th>#</th><th>Card</th><th>Status</th><th class="n">Hashrate</th><th class="n">Temp</th>
         <th class="n">Power</th><th class="n">Per watt</th><th class="n">Fan</th><th class="n">Clock</th><th class="n">Load</th><th>Limited by</th><th class="n">Batch</th><th></th></tr></thead>
-      <tbody id="gpus"><tr><td colspan="13" class="muted">No GPUs (CPU benchmark or no CUDA device)</td></tr></tbody>
+      <tbody id="gpus"><tr><td colspan="13" class="muted">Waiting for the miner…</td></tr></tbody>
     </table></div>
   </section>
 
@@ -268,9 +268,13 @@ function histTable() {
 }
 
 // --- polling ---
+function gpuNote(text) {
+  const td = el("td", text, "muted"); td.colSpan = 13;
+  const tr = el("tr"); tr.append(td); $("gpus").replaceChildren(tr);
+}
 function renderGpus(s) {
   const tb = $("gpus");
-  if (!s.gpus.length) return;
+  if (!s.gpus.length) { gpuNote("No GPUs (CPU benchmark or no CUDA device)"); return; }
   tb.replaceChildren();
   for (const g of s.gpus) {
     const tr = el("tr");
@@ -326,7 +330,13 @@ async function refresh() {
     while (hist.length > HIST) hist.shift();
     draw(); histTable(); renderGpus(s); renderPools(s);
   } catch (e) {
+    // don't leave the last figures up as if they were live
     $("hdr").textContent = "miner not reachable";
+    if (lastSummary) {
+      lastSummary = null;
+      for (const id of ["hero", "acc", "rej", "blk", "diff", "up"]) $(id).textContent = "–";
+      gpuNote("Miner not reachable");
+    }
   }
 }
 async function refreshConfig() {

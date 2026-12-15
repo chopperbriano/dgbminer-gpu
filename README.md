@@ -115,6 +115,33 @@ status, temperature, power, hash per watt, fan and clock. With
 buttons and switch pools. The page is built into the exe (no internet
 needed) and talks only to the miner's own API.
 
+### Desktop app (GUI)
+
+`gui/` is a small Windows app (about 3 MB, uses the WebView2 runtime that
+ships with Windows 10/11) that runs the miner for you:
+
+- Enter wallet, pool and algorithm once in **Settings**; they are saved in
+  `%APPDATA%\org.dgbminergpu.gui\settings.json`.
+- **Start** / **Stop**, and optionally start mining when the app opens.
+- The window is the dashboard above, with pause/resume and pool switching
+  already unlocked (the app makes up an API token for each session).
+- **Log** shows the miner's output.
+- If the miner stops (crash, driver reset) it is restarted after 5 s, then
+  10, 20 ... 60 s while it keeps failing. Closing the app, or the app
+  crashing, also stops the miner.
+
+Build it with Rust (`cargo`) installed:
+
+```powershell
+cd gui
+cargo build --release      # gui\target\release\dgbminer-gui.exe
+```
+
+Put `dgbminer-gui.exe` next to `dgbminergpu.exe` (in a source tree it
+also finds `build\dgbminergpu.exe` on its own), or set the miner's path in
+Settings. Mining with the app is the same as running the miner with those
+options plus `-b 127.0.0.1:PORT --api-token <random>`.
+
 ### Pause and resume (API)
 
 With `-b 4048 --api-token SECRET` the miner accepts:

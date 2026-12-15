@@ -108,10 +108,17 @@ runs.
       with crosshair, share/difficulty/uptime tiles, per-GPU table with
       status and pause/resume, pool list and switch form. Light and dark.
       Strict CSP (connects only to its own origin) and no framing.
-- [ ] GUI: Tauri 2 (about 5-10 MB, uses WebView2) runs the miner as a sidecar
-      process and polls the API. A miner crash or GPU driver reset can't take
-      the GUI down. The same HTML dashboard can be served by the core for
-      headless rigs.
+- [x] GUI: Tauri 2 app in gui/ (3.3 MB exe, uses WebView2) runs the miner
+      as a child process with no console window. The window is
+      web/dashboard.html plus gui/ui/gui.js, which adds Start/Stop, Settings
+      and Log and sends the page's /1/* calls through Rust (loopback only,
+      per-session token added there). Restarts the miner with 5-60 s
+      backoff; a Windows job object kills the miner if the GUI dies.
+      Tested with the real miner (CPU mode, mock pool): autostart, restart
+      after the miner was killed, miner gone after the GUI was killed,
+      0 invalid shares.
+- [ ] GUI installer (Tauri bundler / NSIS) shipping both exes; tray icon
+      and "start with Windows".
 
 ## Sources
 

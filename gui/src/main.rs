@@ -1,0 +1,652 @@
+// DGB Miner GUI: runs dgbminergpu.exe as a child process and shows its
+// dashboard. The miner does all the work; this side only
+//   - keeps the settings (settings.json in the app's config folder),
+//   - starts/stops the miner with those settings and restarts it if it
+//     exits (5 s, 10 s ... 60 s backoff; a run over 2 minutes resets it),
+//   - keeps the last few thousand log lines for the Log panel,
+//   - forwards the page's /1/* API calls to 127.0.0.1:<port>, adding a
+//     per-session token so pause/resume/pool switching work.
+// A miner crash or GPU driver reset can't take the window down, and on
+// Windows a job object kills the miner if the GUI itself dies.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{Manager, State};
+
+const ALGOS: [&str; 5] = ["odo", "qubit", "skein", "scrypt", "sha256d"];
+const MINER_EXE: &str = "dgbminergpu.exe";
+const LOG_CAP: usize = 4000;
+const BACKOFF_MIN: u64 = 5;
+const BACKOFF_MAX: u64 = 60;
+const STABLE_RUN: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    algo: String,
+    address: String,
+    pools: String,
+    password: String,
+    devices: String,
+    intensity: String,
+    api_port: u16,
+    extra_args: String,
+    miner_path: String,
+    autostart: bool,
+    restart: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            algo: "odo".into(),
+            address: String::new(),
+            pools: String::new(),
+            password: String::new(),
+            devices: String::new(),
+            intensity: String::new(),
+            api_port: 4048,
+            extra_args: String::new(),
+            miner_path: String::new(),
+            autostart: false,
+            restart: true,
+        }
+    }
+}
+
+struct Inner {
+    settings: Settings,
+    want: bool,
+    child: Option<Child>,
+    port: u16,
+    started: Option<Instant>,
+    backoff: u64,
+    retry_at: Option<Instant>,
+    restarts: u32,
+    last_exit: Option<String>,
+    error: Option<String>,
+    log: VecDeque<String>,
+    seq: u64, // number of lines ever logged; log holds the last LOG_CAP
+}
+
+struct App {
+    inner: Mutex<Inner>,
+    token: String,
+    settings_path: PathBuf,
+    job: job::Job,
+}
+
+impl App {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn push_log(g: &mut Inner, line: String) {
+    if g.log.len() >= LOG_CAP {
+        g.log.pop_front();
+    }
+    g.log.push_back(line);
+    g.seq += 1;
+}
+
+fn gui_log(g: &mut Inner, msg: &str) {
+    push_log(g, format!("[gui] {msg}"));
+}
+
+// ---------------------------------------------------------------- settings
+
+fn load_settings(path: &Path) -> Settings {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn store_settings(path: &Path, s: &Settings) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("can't save {}: {e}", path.display()))
+}
+
+fn bad_text(s: &str) -> bool {
+    s.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+// Everything the miner needs before it is worth starting. The miner checks
+// the details itself (and says so in the log); this catches what would
+// otherwise be a restart loop on an empty form.
+fn validate(s: &Settings) -> Result<(), String> {
+    if !ALGOS.contains(&s.algo.as_str()) {
+        return Err(format!("unknown algorithm '{}'", s.algo));
+    }
+    if s.address.is_empty() {
+        return Err("enter your wallet address (optionally ADDRESS.rigname)".into());
+    }
+    if bad_text(&s.address) {
+        return Err("the wallet address can't contain spaces".into());
+    }
+    if s.pools.is_empty() {
+        return Err("enter a pool (host:port, or several separated by commas)".into());
+    }
+    if bad_text(&s.pools) {
+        return Err("pools can't contain spaces; separate backups with commas".into());
+    }
+    if s.password.chars().any(|c| c.is_control()) {
+        return Err("the password can't contain control characters".into());
+    }
+    if !s.devices.chars().all(|c| c.is_ascii_digit() || c == ',') {
+        return Err("GPUs: list device numbers like 0,2 or leave empty for all".into());
+    }
+    let i = s.intensity.trim();
+    if !(i.is_empty() || i == "auto" || i.chars().all(|c| c.is_ascii_digit() || c == ',')) {
+        return Err("intensity: leave empty (auto) or give N or N,N,...".into());
+    }
+    if s.api_port < 1024 {
+        return Err("API port must be 1024-65535".into());
+    }
+    if s.extra_args.chars().any(|c| c.is_control()) {
+        return Err("extra arguments can't contain control characters".into());
+    }
+    Ok(())
+}
+
+fn build_args(s: &Settings, token: &str) -> Vec<String> {
+    let mut a: Vec<String> = vec![s.algo.clone(), s.address.clone(), s.pools.clone()];
+    if !s.password.is_empty() {
+        a.extend(["-p".into(), s.password.clone()]);
+    }
+    if !s.devices.is_empty() {
+        a.extend(["-d".into(), s.devices.clone()]);
+    }
+    let i = s.intensity.trim();
+    if !i.is_empty() && i != "auto" {
+        a.extend(["-i".into(), i.to_string()]);
+    }
+    a.extend(["-b".into(), format!("127.0.0.1:{}", s.api_port)]);
+    a.extend(["--api-token".into(), token.to_string()]);
+    a.extend(s.extra_args.split_whitespace().map(String::from));
+    a
+}
+
+// The command line as shown in the log: no token, no password.
+fn shown_args(args: &[String]) -> String {
+    let mut out = Vec::with_capacity(args.len());
+    let mut hide = false;
+    for a in args {
+        out.push(if hide { "***".to_string() } else { a.clone() });
+        hide = a == "--api-token" || a == "-p";
+    }
+    out.join(" ")
+}
+
+// The miner sits next to the GUI in a release; in a dev tree the GUI is in
+// gui/target/<profile>/ and the miner in build/.
+fn find_miner(s: &Settings) -> Result<PathBuf, String> {
+    if !s.miner_path.trim().is_empty() {
+        let p = PathBuf::from(s.miner_path.trim());
+        return if p.is_file() { Ok(p) } else { Err(format!("miner not found at {}", p.display())) };
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut dir = exe.parent().map(Path::to_path_buf);
+    for depth in 0..5 {
+        let Some(d) = dir else { break };
+        let candidates = if depth == 0 {
+            vec![d.join(MINER_EXE)]
+        } else {
+            vec![d.join(MINER_EXE), d.join("build").join(MINER_EXE)]
+        };
+        if let Some(p) = candidates.into_iter().find(|p| p.is_file()) {
+            return Ok(p);
+        }
+        dir = d.parent().map(Path::to_path_buf);
+    }
+    Err(format!("{MINER_EXE} not found next to the GUI; set its path in Settings"))
+}
+
+// ------------------------------------------------------------ child process
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\x1b' {
+            if it.peek() == Some(&'[') {
+                it.next();
+                while let Some(&n) = it.peek() {
+                    it.next();
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c != '\r' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn pipe_reader<R: Read + Send + 'static>(app: Arc<App>, mut r: R) {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        let mut pending: Vec<u8> = Vec::new();
+        loop {
+            let n = match r.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            pending.extend_from_slice(&buf[..n]);
+            let mut lines = Vec::new();
+            while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = pending.drain(..=pos).collect();
+                lines.push(strip_ansi(&String::from_utf8_lossy(&line[..line.len() - 1])));
+            }
+            if pending.len() > 16384 {
+                lines.push(strip_ansi(&String::from_utf8_lossy(&pending)));
+                pending.clear();
+            }
+            if !lines.is_empty() {
+                let mut g = app.lock();
+                for l in lines.into_iter().filter(|l| !l.trim().is_empty()) {
+                    push_log(&mut g, l);
+                }
+            }
+        }
+        if !pending.is_empty() {
+            let l = strip_ansi(&String::from_utf8_lossy(&pending));
+            push_log(&mut app.lock(), l);
+        }
+    });
+}
+
+fn port_free(port: u16) -> bool {
+    TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).is_ok()
+}
+
+fn spawn(app: &Arc<App>, g: &mut Inner) -> Result<(), String> {
+    let s = g.settings.clone();
+    validate(&s)?;
+    let exe = find_miner(&s)?;
+    if !port_free(s.api_port) {
+        return Err(format!(
+            "API port {} is in use (is another miner running?); pick another port in Settings",
+            s.api_port
+        ));
+    }
+    let args = build_args(&s, &app.token);
+    let mut cmd = Command::new(&exe);
+    cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("can't start {}: {e}", exe.display()))?;
+    app.job.add(&child);
+    if let Some(o) = child.stdout.take() {
+        pipe_reader(app.clone(), o);
+    }
+    if let Some(e) = child.stderr.take() {
+        pipe_reader(app.clone(), e);
+    }
+    gui_log(g, &format!("started {} {} (pid {})", exe.display(), shown_args(&args), child.id()));
+    g.child = Some(child);
+    g.port = s.api_port;
+    g.started = Some(Instant::now());
+    g.error = None;
+    Ok(())
+}
+
+fn kill(g: &mut Inner) {
+    if let Some(mut c) = g.child.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+        gui_log(g, "miner stopped");
+    }
+    g.started = None;
+    g.retry_at = None;
+}
+
+// Watches the child: notices exits, schedules restarts with backoff.
+fn supervisor(app: Arc<App>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let mut g = app.lock();
+        let exited = match g.child.as_mut().map(|c| c.try_wait()) {
+            Some(Ok(Some(st))) => Some(st),
+            _ => None,
+        };
+        if let Some(st) = exited {
+            g.child = None;
+            let ran = g.started.take().map(|t| t.elapsed()).unwrap_or_default();
+            let code = st.code().map_or("unknown".to_string(), |c| format!("{c}"));
+            g.last_exit = Some(format!("exit code {code} after {}s", ran.as_secs()));
+            if g.want && g.settings.restart {
+                g.backoff = if ran >= STABLE_RUN || g.backoff == 0 {
+                    BACKOFF_MIN
+                } else {
+                    (g.backoff * 2).min(BACKOFF_MAX)
+                };
+                g.retry_at = Some(Instant::now() + Duration::from_secs(g.backoff));
+                let msg = format!("miner exited (code {code}); restarting in {} s", g.backoff);
+                gui_log(&mut g, &msg);
+            } else {
+                g.want = false;
+                gui_log(&mut g, &format!("miner exited (code {code})"));
+            }
+        }
+        let due = g.retry_at.is_some_and(|t| Instant::now() >= t);
+        if g.want && g.child.is_none() && due {
+            g.retry_at = None;
+            match spawn(&app, &mut g) {
+                Ok(()) => g.restarts += 1,
+                Err(e) => {
+                    gui_log(&mut g, &e);
+                    g.error = Some(e);
+                    g.want = false;
+                }
+            }
+        }
+    });
+}
+
+// ----------------------------------------------------------------- commands
+
+#[derive(Serialize)]
+struct Status {
+    state: &'static str, // running | waiting | stopped
+    pid: Option<u32>,
+    uptime: u64,
+    restarts: u32,
+    retry_in: Option<u64>,
+    last_exit: Option<String>,
+    error: Option<String>,
+    miner: Result<String, String>,
+    log_seq: u64,
+}
+
+#[derive(Serialize)]
+struct StateOut {
+    settings: Settings,
+    status: Status,
+    algos: [&'static str; 5],
+    settings_file: String,
+}
+
+fn status(g: &Inner) -> Status {
+    let now = Instant::now();
+    Status {
+        state: if g.child.is_some() {
+            "running"
+        } else if g.want {
+            "waiting"
+        } else {
+            "stopped"
+        },
+        pid: g.child.as_ref().map(Child::id),
+        uptime: g.started.map_or(0, |t| t.elapsed().as_secs()),
+        restarts: g.restarts,
+        retry_in: g.retry_at.map(|t| t.saturating_duration_since(now).as_secs()),
+        last_exit: g.last_exit.clone(),
+        error: g.error.clone(),
+        miner: find_miner(&g.settings).map(|p| p.display().to_string()),
+        log_seq: g.seq,
+    }
+}
+
+#[tauri::command]
+fn get_state(app: State<'_, Arc<App>>) -> StateOut {
+    let g = app.lock();
+    StateOut {
+        settings: g.settings.clone(),
+        status: status(&g),
+        algos: ALGOS,
+        settings_file: app.settings_path.display().to_string(),
+    }
+}
+
+#[tauri::command]
+fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Result<(), String> {
+    let mut s = settings;
+    for f in [&mut s.algo, &mut s.address, &mut s.pools, &mut s.devices, &mut s.intensity, &mut s.miner_path] {
+        *f = f.trim().to_string();
+    }
+    s.pools = s.pools.split(',').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(",");
+    store_settings(&app.settings_path, &s)?;
+    app.lock().settings = s;
+    Ok(())
+}
+
+#[tauri::command]
+fn start(app: State<'_, Arc<App>>) -> Result<(), String> {
+    let a = app.inner().clone();
+    let mut g = a.lock();
+    if g.child.is_some() {
+        return Ok(());
+    }
+    g.retry_at = None;
+    g.backoff = 0;
+    g.restarts = 0;
+    g.last_exit = None;
+    match spawn(&a, &mut g) {
+        Ok(()) => {
+            g.want = true;
+            Ok(())
+        }
+        Err(e) => {
+            g.error = Some(e.clone());
+            g.want = false;
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+fn stop(app: State<'_, Arc<App>>) {
+    let mut g = app.lock();
+    g.want = false;
+    kill(&mut g);
+}
+
+#[derive(Serialize)]
+struct LogOut {
+    next: u64,
+    lines: Vec<String>,
+}
+
+#[tauri::command]
+fn log_since(app: State<'_, Arc<App>>, seq: u64) -> LogOut {
+    let g = app.lock();
+    let first = g.seq - g.log.len() as u64;
+    let from = seq.clamp(first, g.seq);
+    LogOut { next: g.seq, lines: g.log.iter().skip((from - first) as usize).cloned().collect() }
+}
+
+// The page's fetch("/1/...") lands here. Only the miner's own API on
+// loopback, only GET/POST under /1/; the token is added here so the page
+// never needs it.
+#[tauri::command(async)]
+fn api(app: State<'_, Arc<App>>, method: String, path: String, body: Option<String>) -> Result<(u16, String), String> {
+    if method != "GET" && method != "POST" {
+        return Err("method not allowed".into());
+    }
+    if !path.starts_with("/1/") || path.len() > 256 || path.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("path not allowed".into());
+    }
+    let port = {
+        let g = app.lock();
+        if g.child.is_none() {
+            return Err("miner not running".into());
+        }
+        g.port
+    };
+    let body = body.unwrap_or_default();
+    if body.len() > 4096 {
+        return Err("request too large".into());
+    }
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(1000)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    s.set_write_timeout(Some(Duration::from_secs(5))).ok();
+    let req = format!(
+        "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        app.token,
+        body.len()
+    );
+    s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut resp = Vec::new();
+    s.take(1 << 20).read_to_end(&mut resp).map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&resp);
+    let (head, rest) = text.split_once("\r\n\r\n").ok_or("bad response from miner")?;
+    let code = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse::<u16>().ok())
+        .ok_or("bad response from miner")?;
+    Ok((code, rest.to_string()))
+}
+
+// ------------------------------------------------------------------- main
+
+fn session_token() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    (0..2u64)
+        .map(|i| {
+            let mut h = RandomState::new().build_hasher();
+            h.write_u64(i);
+            h.write_u128(nanos);
+            h.write_u32(std::process::id());
+            format!("{:016x}", h.finish())
+        })
+        .collect()
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let dir = app.path().app_config_dir()?;
+            let settings_path = dir.join("settings.json");
+            let settings = load_settings(&settings_path);
+            let autostart = settings.autostart;
+            let state = Arc::new(App {
+                inner: Mutex::new(Inner {
+                    settings,
+                    want: false,
+                    child: None,
+                    port: 0,
+                    started: None,
+                    backoff: 0,
+                    retry_at: None,
+                    restarts: 0,
+                    last_exit: None,
+                    error: None,
+                    log: VecDeque::new(),
+                    seq: 0,
+                }),
+                token: session_token(),
+                settings_path,
+                job: job::Job::new(),
+            });
+            supervisor(state.clone());
+            if autostart {
+                let mut g = state.lock();
+                match spawn(&state, &mut g) {
+                    Ok(()) => g.want = true,
+                    Err(e) => {
+                        gui_log(&mut g, &e);
+                        g.error = Some(e);
+                    }
+                }
+            }
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, start, stop, log_since, api])
+        .build(tauri::generate_context!())
+        .expect("error while building the GUI")
+        .run(|handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(app) = handle.try_state::<Arc<App>>() {
+                    let mut g = app.lock();
+                    g.want = false;
+                    kill(&mut g);
+                }
+            }
+        });
+}
+
+// ------------------------------------------------------------- job object
+
+#[cfg(windows)]
+mod job {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    // Every miner we start goes into this job; the job is closed when the
+    // GUI process ends (however it ends), which kills the miner with it.
+    pub struct Job(HANDLE);
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+
+    impl Job {
+        pub fn new() -> Job {
+            unsafe {
+                let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if !h.is_null() {
+                    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                    SetInformationJobObject(
+                        h,
+                        JobObjectExtendedLimitInformation,
+                        &info as *const _ as *const _,
+                        std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                    );
+                }
+                Job(h)
+            }
+        }
+        pub fn add(&self, child: &std::process::Child) {
+            if !self.0.is_null() {
+                unsafe {
+                    AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod job {
+    pub struct Job;
+    impl Job {
+        pub fn new() -> Job {
+            Job
+        }
+        pub fn add(&self, _child: &std::process::Child) {}
+    }
+}
