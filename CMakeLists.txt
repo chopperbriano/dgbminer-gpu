@@ -17,6 +17,12 @@ cmake_minimum_required(VERSION 3.20)
 option(WITH_CUDA "Build with NVIDIA CUDA GPU support" ON)
 set(CUDA_ARCHS "52;61;70;75;80;86;89;90;120;120-virtual" CACHE STRING "CUDA compute capabilities to target")
 
+# Static C/C++ runtime (/MT, also for the CUDA host code): the exe then runs
+# on a clean Windows without the Visual C++ Redistributable. With the CUDA
+# runtime also static, the only outside DLLs are Windows' own and the NVIDIA
+# driver's (nvcuda.dll, nvml.dll), loaded at run time.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 if(WITH_CUDA)
     project(dgbminergpu_windows LANGUAGES C CXX CUDA)
 else()
