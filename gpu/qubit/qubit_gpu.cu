@@ -200,6 +200,7 @@ extern "C" uint32_t dgb_qubit_gpu_scan(int thr_id, uint32_t throughput,
         // nonce from a neighbouring GPU's slice.
         const uint32_t launch = (throughput + 255u) & ~255u;
         cudaMemsetAsync(g_d_res[thr_id], 0xff, 2 * sizeof(uint32_t));
+        st_kernel("qubit: result reset done; launching kernel 1/3 (luffa)");
         qf_qubit_luffa512_cpu_hash_80(thr_id, launch, startNonce, g_d_hash[thr_id]);
         st_kernel("qubit kernel 1/3 (luffa) running");
         qf_x11_cubehash_shavite512_cpu_hash_64(thr_id, launch, g_d_hash[thr_id], g_aes[thr_id]);

@@ -2784,6 +2784,14 @@ void parse_arg(int key, char *arg )
 		}
 		st_begin("CUDA: finding GPUs");
 		const int ngpu = gpu_is_disabled() ? 0 : gpu_active_count();
+		{
+			extern void gpu_cuda_versions(int *driver, int *runtime);
+			int drv, rt;
+			gpu_cuda_versions(&drv, &rt);
+			const char *ml = getenv("CUDA_MODULE_LOADING");
+			fprintf(stdout, "CUDA driver %d.%d, runtime %d.%d, module loading %s\n",
+			        drv / 1000, drv % 1000 / 10, rt / 1000, rt % 1000 / 10, ml ? ml : "default (lazy)");
+		}
 		ccminer_compat_sync(0, 0, 0, 1, 0);   // device_map for ccminer kernels
 		if (ngpu == 0)
 			fprintf(stdout, "--- no usable CUDA device: device checks skipped ---\n");

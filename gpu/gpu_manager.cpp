@@ -144,6 +144,15 @@ extern "C" int gpu_parse_device_list(const char *sel)
     return count;
 }
 
+// Driver and runtime CUDA versions as 12090 etc. (0 when unknown).
+extern "C" void gpu_cuda_versions(int *driver, int *runtime)
+{
+    *driver = 0; *runtime = 0;
+    if (cudaDriverGetVersion(driver) != cudaSuccess) *driver = 0;
+    if (cudaRuntimeGetVersion(runtime) != cudaSuccess) *runtime = 0;
+    cudaGetLastError();
+}
+
 extern "C" int  gpu_is_disabled(void)    { return g_gpu_disabled || g_gpu_active == 0; }
 extern "C" void gpu_set_disabled(int d)  { g_gpu_disabled = d ? 1 : 0; }
 extern "C" int  gpu_active_count(void)   { return g_gpu_disabled ? 0 : g_gpu_active; }

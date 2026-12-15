@@ -113,11 +113,13 @@ int dgb_ccminer_algos_selftest_device(int thr, int dev)
             snprintf(name, sizeof(name), "qubit/%s:", dgb_qubit_aes_name(aes));
             for (int i = 0; i < 20; i++) hdr[i] = grng();
             char step[48];
-            snprintf(step, sizeof(step), "qubit/%s: scan", dgb_qubit_aes_name(aes));
+            snprintf(step, sizeof(step), "qubit/%s: header upload", dgb_qubit_aes_name(aes));
             dgb_selftest_step(step);
             dgb_qubit_gpu_set_aes(thr, aes);
             dgb_qubit_gpu_set_block_80(thr, hdr);
             dgb_qubit_gpu_set_target(thr, target);
+            snprintf(step, sizeof(step), "qubit/%s: scan", dgb_qubit_aes_name(aes));
+            dgb_selftest_step(step);
             failures += run_scan(name, qubit_scan, qubit_cpu, hdr, target, batch, 8);
         }
         dgb_qubit_gpu_set_aes(thr, 0);
