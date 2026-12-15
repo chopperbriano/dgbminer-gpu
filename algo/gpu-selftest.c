@@ -38,6 +38,8 @@ typedef void     (*cpu_fn)(uint32_t out[8], const uint32_t hdr[20]);
 
 static int g_thr = 0;   // GPU slot under test
 
+extern void dgb_selftest_step(const char *step);   // cpu-miner.c
+
 static int run_scan(const char *name, scan_fn scan, cpu_fn cpu, uint32_t hdr[20],
                     const uint32_t target[8], uint32_t batch, int batches)
 {
@@ -89,29 +91,37 @@ int dgb_ccminer_algos_selftest_device(int thr, int dev)
     g_thr = thr;
 
     const uint32_t batch = 1u << 14;
+    dgb_selftest_step("skein: init");
     if (dgb_skein_gpu_init(thr, dev, batch) == 0) {
         for (int i = 0; i < 20; i++) hdr[i] = grng();
         dgb_skein_gpu_set_block_80(thr, hdr);
         dgb_skein_gpu_set_target(thr, target);
+        dgb_selftest_step("skein: scan");
         failures += run_scan("skein:", skein_scan, skein_cpu, hdr, target, batch, 8);
+        dgb_selftest_step("skein: free");
         dgb_skein_gpu_free(thr);
     } else {
         fprintf(stdout, "  skein:   init FAIL\n");
         failures++;
     }
 
+    dgb_selftest_step("qubit: init");
     if (dgb_qubit_gpu_init(thr, dev, batch) == 0) {
         // Every AES table layout (the miner picks the fastest per GPU).
         for (int aes = 0; aes < dgb_qubit_gpu_aes_count(thr); aes++) {
             char name[24];
             snprintf(name, sizeof(name), "qubit/%s:", dgb_qubit_aes_name(aes));
             for (int i = 0; i < 20; i++) hdr[i] = grng();
+            char step[48];
+            snprintf(step, sizeof(step), "qubit/%s: scan", dgb_qubit_aes_name(aes));
+            dgb_selftest_step(step);
             dgb_qubit_gpu_set_aes(thr, aes);
             dgb_qubit_gpu_set_block_80(thr, hdr);
             dgb_qubit_gpu_set_target(thr, target);
             failures += run_scan(name, qubit_scan, qubit_cpu, hdr, target, batch, 8);
         }
         dgb_qubit_gpu_set_aes(thr, 0);
+        dgb_selftest_step("qubit: free");
         dgb_qubit_gpu_free(thr);
     } else {
         fprintf(stdout, "  qubit:   init FAIL\n");

@@ -2422,7 +2422,7 @@ void strhide(char *s)
 // how long it took (unbuffered, so a log file or pipe shows it live). If one
 // step makes no progress for ST_STUCK_S seconds the watchdog names it and
 // ends the process, instead of hanging a script that waits on it.
-#define ST_STUCK_S 180
+#define ST_STUCK_S 60
 static const char *volatile st_step = "start";
 static volatile ULONGLONG st_since = 0;
 static ULONGLONG st_t0 = 0;
@@ -2438,7 +2438,9 @@ static DWORD WINAPI st_watchdog(LPVOID unused)
 			fprintf(stdout, "\n*** self-test stuck for %llu s in: %s -- giving up ***\n",
 			        (now - st_since) / 1000, st_step);
 			fflush(stdout);
-			_exit(3);
+			// not _exit/ExitProcess: DLL shutdown in the driver could wait on
+			// the stuck GPU too
+			TerminateProcess(GetCurrentProcess(), 3);
 		}
 	}
 	return 0;
@@ -2456,6 +2458,19 @@ static void st_begin(const char *step)
 	st_step = step;
 	st_since = now;
 	fprintf(stdout, "[%6.1f s] %s\n", (now - st_t0) / 1000.0, step);
+}
+
+// Finer steps from the GPU checks (no-op outside --selftest). While it is
+// set, qubit also waits for each of its kernels so a hang names the kernel.
+int dgb_selftest_active = 0;
+void dgb_selftest_step(const char *step)
+{
+	static char buf[4][96];
+	static int n = 0;
+	if (!dgb_selftest_active) return;
+	char *b = buf[n++ & 3];   // the watchdog may still be reading the last one
+	snprintf(b, sizeof(buf[0]), "  %s", step);
+	st_begin(b);
 }
 
 void parse_arg(int key, char *arg )
@@ -2748,6 +2763,7 @@ void parse_arg(int key, char *arg )
 		extern int dgb_odo_selftest(void);
 		int failures = 0;
 		fprintf(stdout, "=== dgbminergpu self-test ===\n");
+		dgb_selftest_active = 1;
 		st_begin("odo: CPU reference");
 		failures += dgb_odo_selftest();
 #ifdef USE_CUDA
@@ -2762,6 +2778,10 @@ void parse_arg(int key, char *arg )
 		st_begin("scrypt: host checks");
 		failures += dgb_scrypt_selftest();
 
+		if (getenv("DGB_SELFTEST_HANG")) {   // checks the watchdog itself
+			st_begin("test hang (DGB_SELFTEST_HANG)");
+			Sleep(INFINITE);
+		}
 		st_begin("CUDA: finding GPUs");
 		const int ngpu = gpu_is_disabled() ? 0 : gpu_active_count();
 		ccminer_compat_sync(0, 0, 0, 1, 0);   // device_map for ccminer kernels

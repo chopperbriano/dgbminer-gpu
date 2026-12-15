@@ -56,6 +56,18 @@ static uint32_t *g_h_res[MAX_GPUS]  = { NULL };  // pinned
 static uint64_t  g_target64[MAX_GPUS];           // target words 6..7
 static int       g_aes[MAX_GPUS];                // fast path AES layout, see below
 
+// --selftest hooks (cpu-miner.c): name each kernel and wait for it, so a
+// kernel that never finishes is reported by name.
+extern "C" int dgb_selftest_active;
+extern "C" void dgb_selftest_step(const char *step);
+static void st_kernel(const char *name)
+{
+    if (!dgb_selftest_active) return;
+    dgb_selftest_step(name);
+    cudaError_t e = cudaDeviceSynchronize();
+    if (e != cudaSuccess) fprintf(stdout, "  %s: %s\n", name, cudaGetErrorString(e));
+}
+
 // DGB_QUBIT_LEGACY=1 selects the old 5-kernel pipeline (for A/B benchmarks).
 static int qubit_want_legacy(void)
 {
@@ -189,9 +201,12 @@ extern "C" uint32_t dgb_qubit_gpu_scan(int thr_id, uint32_t throughput,
         const uint32_t launch = (throughput + 255u) & ~255u;
         cudaMemsetAsync(g_d_res[thr_id], 0xff, 2 * sizeof(uint32_t));
         qf_qubit_luffa512_cpu_hash_80(thr_id, launch, startNonce, g_d_hash[thr_id]);
+        st_kernel("qubit kernel 1/3 (luffa) running");
         qf_x11_cubehash_shavite512_cpu_hash_64(thr_id, launch, g_d_hash[thr_id], g_aes[thr_id]);
+        st_kernel("qubit kernel 2/3 (cubehash+shavite) running");
         qf_x11_simd_echo512_cpu_hash_64_final(thr_id, launch, g_d_hash[thr_id],
                                               g_d_res[thr_id], g_target64[thr_id], g_aes[thr_id]);
+        st_kernel("qubit kernel 3/3 (simd+echo) running");
         if (cudaMemcpy(res, g_d_res[thr_id], 2 * sizeof(uint32_t),
                        cudaMemcpyDeviceToHost) != cudaSuccess)
             return UINT32_MAX;              // caller checks dgb_gpu_check_error()
