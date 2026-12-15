@@ -102,9 +102,36 @@ Write-Host "Selftest..."
 W "## Selftest"
 W ""
 $stOut = Join-Path $tmp "selftest.txt"
-$p = Start-Process -FilePath $Exe -ArgumentList (@("--selftest") + $devArgs) -NoNewWindow -Wait -PassThru `
+# Show its lines as they come, and never wait forever: the miner's own
+# watchdog ends a stuck step after 3 minutes; this is the backstop.
+$p = Start-Process -FilePath $Exe -ArgumentList (@("--selftest") + $devArgs) -NoNewWindow -PassThru `
        -RedirectStandardOutput $stOut -RedirectStandardError "$stOut.err"
-$st = @(Get-Content $stOut) + @(Get-Content "$stOut.err")
+$null = $p.Handle   # PS 5.1: keeps ExitCode readable after exit
+$stDeadline = (Get-Date).AddMinutes(15)
+$shown = 0          # characters of the output already printed
+$timedOut = $false
+while ($true) {
+  $done = $p.HasExited
+  [string]$raw = ""
+  try { $fs = [IO.File]::Open($stOut, "Open", "Read", "ReadWrite"); $raw = (New-Object IO.StreamReader($fs)).ReadToEnd(); $fs.Close() } catch { }
+  # only whole lines; the rest is still being written
+  [int]$end = $raw.LastIndexOf("`n") + 1
+  if ($done) { $end = $raw.Length }
+  if ($end -gt $shown) {
+    foreach ($line in ($raw.Substring($shown, $end - $shown).TrimEnd() -split "`r?`n")) { Write-Host ("  " + $line) }
+    $shown = $end
+  }
+  if ($done) { break }
+  if ((Get-Date) -gt $stDeadline) {
+    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    $timedOut = $true
+    Write-Host "  selftest did not finish in 15 minutes; stopped it"
+    break
+  }
+  Start-Sleep -Milliseconds 500
+}
+$st = @(Get-Content $stOut -ErrorAction SilentlyContinue) + @(Get-Content "$stOut.err" -ErrorAction SilentlyContinue)
+if ($timedOut) { $st += "*** selftest stopped by gpu-bench.ps1 after 15 minutes ***" }
 W '```'
 $st | ForEach-Object { W $_ }
 W '```'

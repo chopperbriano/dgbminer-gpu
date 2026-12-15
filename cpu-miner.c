@@ -2418,6 +2418,46 @@ void strhide(char *s)
 	while (*s) *s++ = '\0';
 }
 
+// --selftest progress and watchdog. Every step prints when it starts and
+// how long it took (unbuffered, so a log file or pipe shows it live). If one
+// step makes no progress for ST_STUCK_S seconds the watchdog names it and
+// ends the process, instead of hanging a script that waits on it.
+#define ST_STUCK_S 180
+static const char *volatile st_step = "start";
+static volatile ULONGLONG st_since = 0;
+static ULONGLONG st_t0 = 0;
+
+static DWORD WINAPI st_watchdog(LPVOID unused)
+{
+	(void)unused;
+	for (;;) {
+		Sleep(1000);
+		const ULONGLONG now = GetTickCount64();
+		const ULONGLONG limit = strcmp(st_step, "exit") ? ST_STUCK_S * 1000ull : 30000ull;
+		if (now - st_since > limit) {
+			fprintf(stdout, "\n*** self-test stuck for %llu s in: %s -- giving up ***\n",
+			        (now - st_since) / 1000, st_step);
+			fflush(stdout);
+			_exit(3);
+		}
+	}
+	return 0;
+}
+
+static void st_begin(const char *step)
+{
+	const ULONGLONG now = GetTickCount64();
+	if (!st_t0) {
+		st_t0 = now;
+		setvbuf(stdout, NULL, _IONBF, 0);
+		st_since = now;
+		CloseHandle(CreateThread(NULL, 0, st_watchdog, NULL, 0, NULL));
+	}
+	st_step = step;
+	st_since = now;
+	fprintf(stdout, "[%6.1f s] %s\n", (now - st_t0) / 1000.0, step);
+}
+
 void parse_arg(int key, char *arg )
 {
 	char *p;
@@ -2708,6 +2748,7 @@ void parse_arg(int key, char *arg )
 		extern int dgb_odo_selftest(void);
 		int failures = 0;
 		fprintf(stdout, "=== dgbminergpu self-test ===\n");
+		st_begin("odo: CPU reference");
 		failures += dgb_odo_selftest();
 #ifdef USE_CUDA
 		extern int dgb_sha256d_selftest(void);
@@ -2716,9 +2757,12 @@ void parse_arg(int key, char *arg )
 		extern int dgb_sha256d_selftest_device(int, int);
 		extern int dgb_scrypt_selftest_device(int, int);
 		extern int dgb_ccminer_algos_selftest_device(int, int);
+		st_begin("sha256d: host checks");
 		failures += dgb_sha256d_selftest();
+		st_begin("scrypt: host checks");
 		failures += dgb_scrypt_selftest();
 
+		st_begin("CUDA: finding GPUs");
 		const int ngpu = gpu_is_disabled() ? 0 : gpu_active_count();
 		ccminer_compat_sync(0, 0, 0, 1, 0);   // device_map for ccminer kernels
 		if (ngpu == 0)
@@ -2731,15 +2775,20 @@ void parse_arg(int key, char *arg )
 			fprintf(stdout, "--- GPU #%d: %s (SM %d.%d, %d MB) ---\n",
 			        dev, name, smaj, smin, mem);
 			int f = 0;
+			st_begin("odo on GPU");
 			f += dgb_odo_selftest_device(k, dev);
+			st_begin("sha256d on GPU");
 			f += dgb_sha256d_selftest_device(k, dev);
+			st_begin("scrypt on GPU");
 			f += dgb_scrypt_selftest_device(k, dev);
+			st_begin("skein and qubit on GPU");
 			f += dgb_ccminer_algos_selftest_device(k, dev);
 			fprintf(stdout, "  GPU #%d: %s\n", dev, f ? "FAILED" : "all OK");
 			failures += f;
 		}
 #endif
 		fprintf(stdout, "=== %s ===\n", failures ? "FAILED" : "ALL PASSED");
+		st_begin("exit");   // driver cleanup; the watchdog allows 30 s
 		exit(failures ? 1 : 0);
 	}
 	case 1002:  // no-color
