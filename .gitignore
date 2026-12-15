@@ -60,3 +60,6 @@ _build.bat
 dgbminergpu_tui.log
 dgbminergpu_applog.log
 dgbminergpu_boot.log
+
+# Ready-to-copy test bundle
+/dist/
