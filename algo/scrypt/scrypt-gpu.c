@@ -78,13 +78,13 @@ static void sc_cat(char *line, size_t len, const char *fmt, ...)
     va_end(ap);
 }
 
-// Per GPU, once: for each lookup gap (1, 2, 4, and 8 if 4 won so far:
-// recomputing more only pays on cards with compute to spare, like the RTX
-// 4090, where 1 < 2 < 4 was still rising) and scratchpad layout, check
+// Per GPU, once: for each lookup gap (1, 2, 4; then 8 if 4 won so far and
+// 16 if 8 did: recomputing more only pays on cards with compute to spare,
+// like the RTX 4090, where gap 8 beat 4 by ~15%) and scratchpad layout, check
 // the GPU's hashes against the CPU and time the ones that pass; keep the
 // fastest pair. Low gaps store every block (memory-bound); higher gaps store
 // fewer and recompute (compute-bound), so which wins depends on the card's
-// compute to bandwidth ratio. DGB_SCRYPT_GAP=1|2|4|8 and
+// compute to bandwidth ratio. DGB_SCRYPT_GAP=1|2|4|8|16 and
 // DGB_SCRYPT_LAYOUT=thread|warp force a choice. Returns 0, or -1 if nothing
 // passed the check.
 static int scrypt_pick(int thr_id, int device_id, uint32_t N, uint32_t cap,
@@ -93,15 +93,15 @@ static int scrypt_pick(int thr_id, int device_id, uint32_t N, uint32_t cap,
     const int forced_lay = dgb_scrypt_layout_parse(getenv("DGB_SCRYPT_LAYOUT"));
     const char *genv = getenv("DGB_SCRYPT_GAP");
     const uint32_t g = genv ? (uint32_t)atoi(genv) : 0;
-    const uint32_t forced_gap = (g == 1 || g == 2 || g == 4 || g == 8) ? g : 0;
-    static const uint32_t gaps[4] = { 1, 2, 4, 8 };
+    const uint32_t forced_gap = (g == 1 || g == 2 || g == 4 || g == 8 || g == 16) ? g : 0;
+    static const uint32_t gaps[5] = { 1, 2, 4, 8, 16 };
     char line[256] = "";
     double best_rate = -1.;
     uint32_t tried = 0;
 
-    for (int gi = 0; gi < 4; gi++) {
+    for (int gi = 0; gi < 5; gi++) {
         if (forced_gap ? gaps[gi] != forced_gap
-                       : gaps[gi] == 8 && g_pick[thr_id].gap != 4) continue;
+                       : gaps[gi] >= 8 && g_pick[thr_id].gap != gaps[gi] / 2) continue;
         dgb_scrypt_gpu_prefer_gap(thr_id, gaps[gi]);
         dgb_scrypt_gpu_prefer_layout(thr_id, forced_lay);
         if (dgb_scrypt_gpu_init(thr_id, device_id, N, cap, NULL, 0) != 0) {

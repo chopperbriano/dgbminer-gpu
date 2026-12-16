@@ -3183,8 +3183,14 @@ void gpu_worker_failed( int thr_id, const char *what )
    int wait = 5 << ( n > 7 ? 6 : n - 1 );
    if ( wait > 300 ) wait = 300;
    gpu_failed[thr_id] = 1;
-   applog( LOG_ERR, "GPU #%d: %s. Resetting it, retry in %d s (failure %d in a row); "
-           "the others keep mining.", thr_id, what, wait, n );
+#ifdef USE_CUDA
+   const char *cuda_err = dgb_gpu_error_text();
+#else
+   const char *cuda_err = "";
+#endif
+   applog( LOG_ERR, "GPU #%d: %s%s%s. Resetting it, retry in %d s (failure %d in a row); "
+           "the others keep mining.", thr_id, what, *cuda_err ? ": " : "", cuda_err,
+           wait, n );
 #ifdef USE_CUDA
    const int dev = gpu_device_for_thread( thr_id );
    if ( dev >= 0 ) dgb_gpu_reset_device( dev );
@@ -4093,7 +4099,15 @@ int main(int argc, char *argv[])
 			}
 			dgb_cuda_self_test();
 		} else {
-			applog(LOG_INFO, "No CUDA devices detected, running CPU path.");
+			const char *why = gpu_enumerate_error();
+			if (*why)
+				// A GPU that crashed (driver reset, fell off the bus) can
+				// leave CUDA unusable for every new process until a restart.
+				applog(LOG_ERR, "No usable CUDA device: %s. Mining on the CPU instead. "
+				       "If a GPU crashed, check Event Viewer (System, nvlddmkm) "
+				       "and restart the PC.", why);
+			else
+				applog(LOG_INFO, "No CUDA devices detected, running CPU path.");
 		}
 	}
 #endif

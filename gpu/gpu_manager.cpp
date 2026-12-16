@@ -44,6 +44,10 @@ static void populate_device_sm_table(void)
 static void populate_device_sm_table(void) {}
 #endif
 
+static char g_enum_err[160];
+
+extern "C" const char *gpu_enumerate_error(void) { return g_enum_err; }
+
 extern "C" int gpu_enumerate_devices(int *count)
 {
     if (count) *count = 0;
@@ -51,6 +55,8 @@ extern "C" int gpu_enumerate_devices(int *count)
     int n = 0;
     cudaError_t err = cudaGetDeviceCount(&n);
     if (err != cudaSuccess) {
+        snprintf(g_enum_err, sizeof(g_enum_err), "%s (%s)",
+                 cudaGetErrorName(err), cudaGetErrorString(err));
         return -1;
     }
     if (n > DGB_MAX_GPUS) n = DGB_MAX_GPUS;

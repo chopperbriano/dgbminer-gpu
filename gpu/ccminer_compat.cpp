@@ -72,9 +72,25 @@ cudaError_t MyStreamSynchronize(cudaStream_t stream, int /*order*/, int /*thr_id
 // Non-zero if a CUDA call on this thread's device has failed since the last
 // check (clears non-sticky errors; sticky ones such as a lost device keep
 // failing). Used by the ccminer-kernel scan loops (skein, qubit).
+static thread_local char g_err_text[160];
+
 extern "C" int dgb_gpu_check_error(void)
 {
-    return cudaGetLastError() != cudaSuccess;
+    const cudaError_t e = cudaGetLastError();
+    if (e == cudaSuccess) return 0;
+    snprintf(g_err_text, sizeof(g_err_text), "%s (%s)",
+             cudaGetErrorName(e), cudaGetErrorString(e));
+    return 1;
+}
+
+// The error dgb_gpu_check_error() last saw on this thread ("" if none);
+// reading it clears it.
+extern "C" const char *dgb_gpu_error_text(void)
+{
+    static thread_local char out[160];
+    memcpy(out, g_err_text, sizeof(out));
+    g_err_text[0] = 0;
+    return out;
 }
 
 // Destroy the device's CUDA context after a failure (sticky errors such as

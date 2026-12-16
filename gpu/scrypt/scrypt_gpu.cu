@@ -481,7 +481,8 @@ static int sc_romix_blocks_per_sm(uint32_t gap, int pref)
         case 1:  b = sc_occ<1>(l); break;
         case 2:  b = sc_occ<2>(l); break;
         case 4:  b = sc_occ<4>(l); break;
-        default: b = sc_occ<8>(l); break;
+        case 8:  b = sc_occ<8>(l); break;
+        default: b = sc_occ<16>(l); break;
         }
         if (b > 0 && (nb == 0 || b < nb)) nb = b;
     }
@@ -529,7 +530,7 @@ static uint32_t g_min_gap[MAX_GPUS];
 extern "C" void dgb_scrypt_gpu_prefer_gap(int thr_id, uint32_t gap)
 {
     if (thr_id >= 0 && thr_id < MAX_GPUS)
-        g_min_gap[thr_id] = (gap == 2 || gap == 4 || gap == 8) ? gap : 1;
+        g_min_gap[thr_id] = (gap == 2 || gap == 4 || gap == 8 || gap == 16) ? gap : 1;
 }
 
 extern "C" uint32_t dgb_scrypt_gpu_gap(int thr_id)
@@ -562,15 +563,15 @@ extern "C" int dgb_scrypt_gpu_init(int thr_id, int device_id, uint32_t N, uint32
     const size_t budget = free_b / 100 * 85;
 
     // One full resident wave of ROMix threads; then the smallest lookup gap
-    // (from the preferred one up) whose scratchpad fits. If even gap 8 does
+    // (from the preferred one up) whose scratchpad fits. If even gap 16 does
     // not fit, shrink the batch.
     uint32_t gap = 1, batch = 0;
-    for (gap = g_min_gap[thr_id] ? g_min_gap[thr_id] : 1; gap <= 8; gap <<= 1) {
+    for (gap = g_min_gap[thr_id] ? g_min_gap[thr_id] : 1; gap <= 16; gap <<= 1) {
         uint64_t wave = (uint64_t)prop.multiProcessorCount *
                         (uint64_t)sc_romix_blocks_per_sm(gap, g_pref[thr_id]) * SC_TPB_ROMIX;
         if (max_batch && wave > max_batch) wave = max_batch;
         const uint64_t per_hash = (uint64_t)128 * (N / gap) + 128;
-        if (wave * per_hash <= budget || gap == 8) {
+        if (wave * per_hash <= budget || gap == 16) {
             batch = (uint32_t)wave;
             while (batch > SC_TPB_ROMIX && (uint64_t)batch * per_hash > budget) batch >>= 1;
             break;
@@ -631,7 +632,8 @@ static void sc_launch_in_romix(ScryptThr *t, uint32_t throughput, uint32_t start
         case 1:  scrypt_romix_w<1><<<gr, br>>>(throughput, t->N, t->batch, t->d_X, V4); break;
         case 2:  scrypt_romix_w<2><<<gr, br>>>(throughput, t->N, t->batch, t->d_X, V4); break;
         case 4:  scrypt_romix_w<4><<<gr, br>>>(throughput, t->N, t->batch, t->d_X, V4); break;
-        default: scrypt_romix_w<8><<<gr, br>>>(throughput, t->N, t->batch, t->d_X, V4); break;
+        case 8:  scrypt_romix_w<8><<<gr, br>>>(throughput, t->N, t->batch, t->d_X, V4); break;
+        default: scrypt_romix_w<16><<<gr, br>>>(throughput, t->N, t->batch, t->d_X, V4); break;
         }
         return;
     }
@@ -639,7 +641,8 @@ static void sc_launch_in_romix(ScryptThr *t, uint32_t throughput, uint32_t start
     case 1:  scrypt_romix_k<1><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
     case 2:  scrypt_romix_k<2><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
     case 4:  scrypt_romix_k<4><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
-    default: scrypt_romix_k<8><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
+    case 8:  scrypt_romix_k<8><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
+    default: scrypt_romix_k<16><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
     }
 }
 
@@ -697,7 +700,8 @@ extern "C" void dgb_scrypt_hash_emul(const uint32_t pdata[20], uint32_t N, uint3
     case 1:  sc_romix<1>(X, V, N); break;
     case 2:  sc_romix<2>(X, V, N); break;
     case 4:  sc_romix<4>(X, V, N); break;
-    default: sc_romix<8>(X, V, N); break;
+    case 8:  sc_romix<8>(X, V, N); break;
+    default: sc_romix<16>(X, V, N); break;
     }
     free(V);
     sc_pbkdf_out(pdata[19], X, h);

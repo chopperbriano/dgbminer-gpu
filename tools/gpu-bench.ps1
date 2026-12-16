@@ -187,8 +187,15 @@ foreach ($r in $runs) {
 
   if ($samples.Count -eq 0) {   # no GPU rows (CPU run, or the miner never came up)
     $avg = ($totals | Measure-Object -Average).Average
-    [void]$rows.Add(@($r.algo, $r.label, "total (no GPU data)",
+    $nocuda = @($lines | Where-Object { $_ -match "No usable CUDA device|No CUDA devices detected" }).Count -gt 0
+    [void]$rows.Add(@($r.algo, $r.label, $(if ($nocuda) { "CPU fallback (no GPU)" } else { "total (no GPU data)" }),
       $(if ($avg) { Format-Hash $avg } else { "no data" }), "-", "-", "-", "-", "-", "-"))
+    if ($nocuda) {
+      # A crashed GPU can leave CUDA unusable until a restart; later runs would only measure the CPU.
+      [void]$notes.Add("STOPPED: CUDA found no usable GPU, so the remaining runs were skipped. Check Event Viewer (Windows Logs > System, source nvlddmkm) around this time, restart the PC, then run again.")
+      Write-Host "CUDA found no usable GPU: stopping. Restart the PC and run again." -ForegroundColor Red
+      break
+    }
     continue
   }
   foreach ($slot in ($samples.Keys | Sort-Object)) {

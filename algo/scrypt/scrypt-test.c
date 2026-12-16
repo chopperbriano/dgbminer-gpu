@@ -47,9 +47,9 @@ int dgb_scrypt_selftest(void)
             ok1 ? "OK" : "FAIL", ok2 ? "OK" : "FAIL");
     failures += !ok1 + !ok2;
 
-    const uint32_t gaps[3] = { 1, 2, 4 };
+    const uint32_t gaps[5] = { 1, 2, 4, 8, 16 };
     int total = 0, match = 0;
-    for (int g = 0; g < 3; g++) {
+    for (int g = 0; g < 5; g++) {
         for (int c = 0; c < 6; c++) {
             uint32_t hdr[20], ref[8], emu[8];
             for (int i = 0; i < 20; i++) hdr[i] = srng();
@@ -61,19 +61,19 @@ int dgb_scrypt_selftest(void)
                          gaps[g], ref[0], emu[0]);
         }
     }
-    fprintf(stdout, "[2] kernel hash code (host-emulated, gaps 1/2/4) vs reference: %d/%d  %s\n",
+    fprintf(stdout, "[2] kernel hash code (host-emulated, gaps 1-16) vs reference: %d/%d  %s\n",
             match, total, match == total ? "OK" : "FAIL");
     failures += (match != total);
 
     return failures;
 }
 
-// Device checks for GPU slot thr (CUDA device dev), at lookup gaps 1, 2 and
-// 4 (the miner times all three) in every layout. Returns failures.
+// Device checks for GPU slot thr (CUDA device dev), at every lookup gap
+// the miner may pick (1 to 16) in every layout. Returns failures.
 int dgb_scrypt_selftest_device(int thr, int dev)
 {
     int failures = 0;
-    for (uint32_t gap = 1; gap <= 4; gap <<= 1) {
+    for (uint32_t gap = 1; gap <= 16; gap <<= 1) {
         char desc[128];
         dgb_scrypt_gpu_prefer_gap(thr, gap);
         dgb_scrypt_gpu_prefer_layout(thr, -1);
