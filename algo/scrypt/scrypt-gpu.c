@@ -85,7 +85,7 @@ static void sc_cat(char *line, size_t len, const char *fmt, ...)
 // fastest pair. Low gaps store every block (memory-bound); higher gaps store
 // fewer and recompute (compute-bound), so which wins depends on the card's
 // compute to bandwidth ratio. DGB_SCRYPT_GAP=1|2|4|8|16 and
-// DGB_SCRYPT_LAYOUT=thread|warp|pad force a choice. Returns 0, or -1 if nothing
+// DGB_SCRYPT_LAYOUT=thread|warp force a choice. Returns 0, or -1 if nothing
 // passed the check.
 static int scrypt_pick(int thr_id, int device_id, uint32_t N, uint32_t cap,
                        const uint32_t pdata[20], const uint32_t ptarget[8])
