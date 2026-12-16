@@ -315,6 +315,13 @@ minute, for Excel), `events.log` (exits, restarts, disconnects, GPU failures)
 and `miner.log`. Ctrl+C stops it and still writes the report. The worker
 name is the PC's name unless the address has one.
 
+If no share is accepted for 20 minutes (`-StallMin` to change it) it logs a
+STALL, saves the end of the miner's log as `stall-N.log` and restarts the
+miner. The miner itself reconnects when the pool leaves a share unanswered
+for 2 minutes or sends no new job for 10, and a GPU whose thread has not
+reported for 90 s shows 0 rather than its last hashrate. Clicking inside the
+miner's console window no longer pauses it (QuickEdit is turned off).
+
 ### Verify a new build on your GPUs
 
 ```powershell

@@ -8,7 +8,9 @@
 #   miner.log   the miner's full log (--log-file)
 #   soak.csv    one row per GPU per minute (hashrate, temp, power, fan, clock,
 #               limits, shares), to open in Excel
-#   events.log  starts, exits, restarts, pool disconnects, GPU failures
+#   events.log  starts, exits, restarts, pool disconnects, GPU failures, stalls
+#   stall-N.log the end of miner.log at each stall (no accepted share for
+#               -StallMin minutes: the miner is then restarted)
 #   report.md   summary, also written when you press Ctrl+C
 #
 # The worker name defaults to this PC's name, so several rigs on one address
@@ -25,7 +27,8 @@ param(
     [int]$ApiPort = 4048,
     [int]$IntervalSec = 60,
     [string]$Worker = $env:COMPUTERNAME,
-    [string]$Extra = ""
+    [string]$Extra = "",
+    [int]$StallMin = 20
 )
 
 $ErrorActionPreference = "Stop"
@@ -65,6 +68,7 @@ if ($listening) {
 # running total over restarts.
 $accBase = 0; $rejBase = 0; $lastAcc = 0; $lastRej = 0
 $restarts = 0; $samples = 0; $poolDown = 0; $build = ""; $exits = @()
+$stalls = 0; $lastAccTotal = 0; $lastAccTime = Get-Date
 $gpuStats = @{}   # slot -> @{ name; n; sum; tmax; pmax; fail; thermal }
 $wasConnected = $true
 $failedNow = @{}
@@ -80,6 +84,7 @@ $p = $null
 
 function Start-Miner {
     $script:p = Start-Process -FilePath $exe -ArgumentList $margs -PassThru -WindowStyle Minimized
+    $script:lastAccTime = Get-Date
     Write-Event ("miner started (pid {0}): {1} {2}" -f $script:p.Id, $Algo, $user)
 }
 
@@ -135,6 +140,21 @@ try {
                 ($accBase + $lastAcc), ($rejBase + $lastRej), $s.pool.connected, $s.pool.difficulty
         }
         Add-Content -Path $csv -Value $rows -Encoding utf8
+        $accTotal = $accBase + $lastAcc
+        if ($accTotal -ne $lastAccTotal) { $lastAccTotal = $accTotal; $lastAccTime = Get-Date }
+        elseif (((Get-Date) - $lastAccTime).TotalMinutes -ge $StallMin) {
+            $stalls++
+            $keep = Join-Path $dir "stall-$stalls.log"
+            try { Get-Content -Path $minerLog -Tail 300 | Set-Content -Path $keep -Encoding utf8 } catch { }
+            Write-Event ("STALL: no accepted share for {0} min (hashrate {1:N2} MH/s, pool connected {2}); end of miner.log saved to stall-{3}.log; restarting the miner" -f `
+                $StallMin, ($s.hashrate / 1e6), $s.pool.connected, $stalls)
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 5
+            $accBase += $lastAcc; $rejBase += $lastRej; $lastAcc = 0; $lastRej = 0
+            $restarts++
+            Start-Miner
+            continue
+        }
         $el = (Get-Date) - $start
         Write-Host ("{0:hh\:mm}  {1,9:N2} MH/s  accepted {2}  rejected {3}  restarts {4}" -f `
             $el, ($s.hashrate / 1e6), ($accBase + $lastAcc), ($rejBase + $lastRej), $restarts)
@@ -155,6 +175,7 @@ finally {
     }
     $verdict = if ($samples -eq 0) { "FAIL: the miner never answered" }
                elseif ($acc -eq 0) { "FAIL: no accepted shares" }
+               elseif ($stalls -gt 0) { "Ran, but stalled $stalls time(s) (no accepted share for $StallMin min): see events.log and stall-N.log" }
                elseif ($restarts -gt 0) { "Ran, but the miner restarted $restarts time(s): see events.log and miner.log" }
                elseif (($gpuStats.Values | Measure-Object -Property fail -Sum).Sum -gt 0) { "Ran, with GPU failures: see events.log" }
                else { "OK" }
@@ -168,9 +189,9 @@ finally {
         ("Ran: {0:dd\.hh\:mm} (d.hh:mm) from {1}" -f $el, $start.ToString("yyyy-MM-dd HH:mm")) + "  ",
         "Result: **$verdict**",
         "",
-        "| Shares accepted | Rejected | Reject rate | Miner restarts | Minutes pool down | Samples |",
-        "|---:|---:|---:|---:|---:|---:|",
-        "| $acc | $rej | $rejPct | $restarts | $poolDown | $samples |",
+        "| Shares accepted | Rejected | Reject rate | Miner restarts | Stalls | Minutes pool down | Samples |",
+        "|---:|---:|---:|---:|---:|---:|---:|",
+        "| $acc | $rej | $rejPct | $restarts | $stalls | $poolDown | $samples |",
         "",
         "| GPU | Card | Average | Max temp | Max power | Samples heat-limited | Samples failed |",
         "|---|---|---:|---:|---:|---:|---:|"

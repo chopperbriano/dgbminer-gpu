@@ -166,6 +166,17 @@ uint32_t stale_share_count = 0;
 uint32_t solved_block_count = 0;
 uint32_t stratum_errors = 0;
 double *thr_hashrates;
+static time_t *thr_hash_stamp;   // when each thread last reported a rate
+
+// A thread's hashrate, or 0 when it has not finished a scan in 90 s (stuck
+// or stalled): the dashboard and the API never show a stale good number.
+double thr_hashrate_live( int i )
+{
+   if ( thr_hash_stamp && thr_hash_stamp[i]
+        && time( NULL ) - thr_hash_stamp[i] > 90 )
+      return 0.;
+   return thr_hashrates[i];
+}
 double global_hashrate = 0.;
 double total_hashes = 0.;
 struct timeval total_hashes_time = {0,0};
@@ -495,6 +506,9 @@ struct share_stats_t
 static struct share_stats_t share_stats[ s_stats_size ] = {{0}};
 static int s_get_ptr = 0, s_put_ptr = 0;
 static struct timeval last_submit_time = {0};
+// When the oldest share still waiting for the pool's answer was sent (0:
+// none waiting). Restarts at each answer while more are waiting.
+static time_t share_pending_since = 0;
 
 static inline int stats_ptr_incr( int p )
 {
@@ -701,6 +715,8 @@ static int share_result( int result, struct work *work,
 
    pthread_mutex_lock( &stats_lock );
 
+   share_pending_since = submitted_share_count > accepted_share_count
+         + rejected_share_count + stale_share_count + 1 ? time( NULL ) : 0;
    if ( likely( share_stats[ s_get_ptr ].submit_time.tv_sec ) )
    {
       memcpy( &my_stats, &share_stats[ s_get_ptr], sizeof my_stats );
@@ -1023,6 +1039,7 @@ static void update_submit_stats( struct work *work, const void *hash )
    if ( have_stratum )
       strncpy( share_stats[ s_put_ptr ].job_id, work->job_id, 30 );
    s_put_ptr = stats_ptr_incr( s_put_ptr );
+   if ( !share_pending_since ) share_pending_since = time( NULL );
 
    pthread_mutex_unlock( &stats_lock );
 }
@@ -1196,7 +1213,7 @@ static void stratum_gen_work( struct stratum_ctx *sctx, struct work *g_work )
 
    double hr = 0.;
    for ( int i = 0; i < opt_n_threads; i++ )
-      hr += thr_hashrates[i];
+      hr += thr_hashrate_live( i );
    global_hashrate = hr;
 
    pthread_mutex_unlock( &stats_lock );
@@ -1292,7 +1309,7 @@ static void gpu_log_hashrates( void )
 
    double hr[16], total = 0.;
    pthread_mutex_lock( &stats_lock );
-   for ( int i = 0; i < n && i < 16; i++ ) { hr[i] = thr_hashrates[i]; total += hr[i]; }
+   for ( int i = 0; i < n && i < 16; i++ ) { hr[i] = thr_hashrate_live( i ); total += hr[i]; }
    pthread_mutex_unlock( &stats_lock );
 
    char line[256];
@@ -1533,6 +1550,7 @@ static void *miner_thread( void *userdata )
           total_hashes_time = tv_end;
           thr_hashrates[thr_id] =
           hashes_done / ( diff.tv_sec + diff.tv_usec * 1e-6 );
+          thr_hash_stamp[thr_id] = tv_end.tv_sec;
           pthread_mutex_unlock( &stats_lock );
        }
 
@@ -1902,13 +1920,43 @@ static int pool_apply_request( void )
    return 1;
 }
 
-// stratum_socket_full in 1 s slices: 1 data, 0 timeout, -1 an API pool
-// change is waiting (rather than sitting behind a quiet pool for minutes).
+// Pool watchdogs, checked every second while waiting for the pool: a share the
+// pool never answers, or no new job for a long time, means the connection
+// is broken in a way TCP does not notice. Reconnecting fixes both.
+#define SHARE_REPLY_SECS  120
+#define NEW_JOB_SECS      600
+static time_t last_job_time = 0;
+
+static BOOL pool_watchdog( void )
+{
+   const time_t now = time( NULL );
+   pthread_mutex_lock( &stats_lock );
+   const time_t oldest = share_pending_since;
+   pthread_mutex_unlock( &stats_lock );
+   if ( oldest && now - oldest > SHARE_REPLY_SECS )
+   {
+      applog( LOG_WARNING, "The pool has not answered a share in %d s, reconnecting",
+              SHARE_REPLY_SECS );
+      return TRUE;
+   }
+   if ( last_job_time && now - last_job_time > NEW_JOB_SECS )
+   {
+      applog( LOG_WARNING, "No new job from the pool in %d min, reconnecting",
+              NEW_JOB_SECS / 60 );
+      return TRUE;
+   }
+   return FALSE;
+}
+
+// stratum_socket_full in 1 s slices: 1 data, 0 timeout, -1 reconnect now
+// (an API pool change is waiting, or a watchdog fired) rather than sitting
+// behind a quiet pool for minutes.
 static int stratum_wait( int timeout )
 {
    for ( int t = 0; ; t++ )
    {
       if ( unlikely( pool_req_pending ) ) return -1;
+      if ( unlikely( pool_watchdog() ) ) return -1;
       if ( stratum_socket_full( &stratum, 1 ) ) return 1;
       if ( t + 1 >= timeout ) return 0;
    }
@@ -1964,7 +2012,10 @@ static void *stratum_thread(void *userdata )
 	          applog(LOG_BLUE, "Stratum connection reset");
           // reset stats queue as well
           restart_threads();
+          pthread_mutex_lock( &stats_lock );
           if ( s_get_ptr != s_put_ptr ) s_get_ptr = s_put_ptr = 0;
+          share_pending_since = 0;
+          pthread_mutex_unlock( &stats_lock );
       }
 
       while ( !stratum.conn )
@@ -2016,6 +2067,7 @@ static void *stratum_thread(void *userdata )
          else
          {
             stratum_down = FALSE;
+            last_job_time = time( NULL );
             applog(LOG_BLUE,"Stratum connection established" );
             if ( stratum.new_job )   // prime first job
                stratum_gen_work( &stratum, &g_work );
@@ -2034,7 +2086,7 @@ static void *stratum_thread(void *userdata )
 
       // Wait for new message from server
       const int ready = stratum_wait( opt_timeout );
-      if ( unlikely( ready < 0 ) )   // API pool change: reconnect now
+      if ( unlikely( ready < 0 ) )   // API pool change or watchdog: reconnect now
       {
          stratum_need_reset = TRUE;
          continue;
@@ -2105,7 +2157,10 @@ static void *stratum_thread(void *userdata )
          } // stratum_keepalive
 
          if ( stratum.new_job && !stratum_need_reset )
+         {
+            last_job_time = time( NULL );
             stratum_gen_work( &stratum, &g_work );
+         }
 
       } // stratum_need_reset
    }  // loop
@@ -3458,6 +3513,19 @@ static void enable_windows_vt_mode(void)
     }
     if (h_err != INVALID_HANDLE_VALUE && GetConsoleMode(h_err, &mode))
         SetConsoleMode(h_err, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    // QuickEdit off: one click in the console window starts a selection
+    // that blocks every write to it, and so every thread that logs, until
+    // it is cleared. A miner left like that keeps showing its old hashrate
+    // but submits nothing.
+#ifndef ENABLE_QUICK_EDIT_MODE
+#define ENABLE_QUICK_EDIT_MODE 0x0040
+#endif
+#ifndef ENABLE_EXTENDED_FLAGS
+#define ENABLE_EXTENDED_FLAGS 0x0080
+#endif
+    HANDLE h_in = GetStdHandle(STD_INPUT_HANDLE);
+    if (h_in != INVALID_HANDLE_VALUE && GetConsoleMode(h_in, &mode))
+        SetConsoleMode(h_in, (mode & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS);
     // Also put the console in UTF-8 so any future Unicode banner chars
     // render correctly (current banner is pure ASCII so this is harmless).
     SetConsoleOutputCP(65001);
@@ -4483,7 +4551,8 @@ int main(int argc, char *argv[])
 	if (!thr_info)
 		return 1;
 	thr_hashrates = (double *) calloc(opt_n_threads, sizeof(double));
-	if (!thr_hashrates)
+	thr_hash_stamp = (time_t *) calloc(opt_n_threads, sizeof(time_t));
+	if (!thr_hashrates || !thr_hash_stamp)
 		return 1;
 
 	/* init workio thread info */

@@ -134,7 +134,7 @@ static void cpustatus(int thr_id)
 //      struct cpu_info *cpu = &thr_info[thr_id].cpu;
       char buf[512]; *buf = '\0';
       char units[4] = {0};
-      double hashrate = thr_hashrates[thr_id];
+      double hashrate = thr_hashrate_live(thr_id);
 
       scale_hash_for_display ( &hashrate, units );
       snprintf( buf, sizeof(buf), "CPU=%d;%sH/s=%.2f|", thr_id, units,
@@ -314,7 +314,7 @@ static void json_summary(char *out, size_t outlen)
 
 	get_currentalgo(algo, sizeof(algo));
 	pthread_mutex_lock(&stats_lock);
-	for (int i = 0; i < n; i++) { hr[i] = thr_hashrates[i]; total += hr[i]; }
+	for (int i = 0; i < n; i++) { hr[i] = thr_hashrate_live(i); total += hr[i]; }
 	pthread_mutex_unlock(&stats_lock);
 
 	JAPPEND("{\"version\":");

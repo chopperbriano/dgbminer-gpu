@@ -330,6 +330,7 @@ extern int api_thr_id;
 extern struct work_restart* work_restart;
 extern uint32_t opt_work_size;
 extern double* thr_hashrates;
+double thr_hashrate_live(int i);
 extern double global_hashrate;
 extern double stratum_diff;
 extern double net_diff;
