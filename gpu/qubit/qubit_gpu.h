@@ -18,6 +18,12 @@ uint32_t dgb_qubit_gpu_fit(int device_id, uint32_t want);
 // winner or 0xFFFFFFFF.
 uint32_t dgb_qubit_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
                             uint32_t *secNonce);
+// The same, split so the GPU is never idle: queue a batch into result slot
+// 0 or 1, then collect the other slot's batch while this one runs. Batches
+// run in order on one stream, so they can share the hash buffers.
+// collect waits for that slot's batch and returns like dgb_qubit_gpu_scan.
+void     dgb_qubit_gpu_launch(int thr_id, int slot, uint32_t throughput, uint32_t startNonce);
+uint32_t dgb_qubit_gpu_collect(int thr_id, int slot, uint32_t *secNonce);
 
 // AES table layout used by the shavite and echo kernels: 0 "4t" (alexis78,
 // 4 tables), 1 "sp32" (32 bank-private copies), 2 "sp16" (16 copies).

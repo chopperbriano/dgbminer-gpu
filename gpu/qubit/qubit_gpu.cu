@@ -51,8 +51,12 @@ void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_
 static uint32_t *g_d_hash[MAX_GPUS] = { NULL };
 static int       g_init[MAX_GPUS]   = { 0 };
 static int       g_legacy[MAX_GPUS] = { 0 };     // 1 = tpruvot 5-kernel path
-static uint32_t *g_d_res[MAX_GPUS]  = { NULL };  // fast path: 2 thread offsets
-static uint32_t *g_h_res[MAX_GPUS]  = { NULL };  // pinned
+static uint32_t *g_d_res[MAX_GPUS]  = { NULL };  // fast path: 2 slots x 2 thread offsets
+static uint32_t *g_h_res[MAX_GPUS]  = { NULL };  // pinned, same layout
+static cudaEvent_t g_ev[MAX_GPUS][2];            // slot's results are on the host
+static uint32_t  g_slot_n[MAX_GPUS][2];          // slot's batch: size, first nonce
+static uint32_t  g_slot_start[MAX_GPUS][2];
+static uint32_t  g_slot_found[MAX_GPUS][2][2];   // legacy path: results kept here
 static uint64_t  g_target64[MAX_GPUS];           // target words 6..7
 static int       g_aes[MAX_GPUS];                // fast path AES layout, see below
 
@@ -127,8 +131,10 @@ extern "C" int dgb_qubit_gpu_init(int thr_id, int device_id, uint32_t throughput
         cuda_check_cpu_init(thr_id, throughput);
     } else {
         qf_x11_simd_echo_512_cpu_init(thr_id, throughput);
-        CUDA_SAFE_CALL(cudaMalloc(&g_d_res[thr_id], 2 * sizeof(uint32_t)));
-        CUDA_SAFE_CALL(cudaMallocHost(&g_h_res[thr_id], 2 * sizeof(uint32_t)));
+        CUDA_SAFE_CALL(cudaMalloc(&g_d_res[thr_id], 4 * sizeof(uint32_t)));
+        CUDA_SAFE_CALL(cudaMallocHost(&g_h_res[thr_id], 4 * sizeof(uint32_t)));
+        for (int s = 0; s < 2; s++)
+            CUDA_SAFE_CALL(cudaEventCreateWithFlags(&g_ev[thr_id][s], cudaEventDisableTiming));
     }
     CUDA_SAFE_CALL(cudaDeviceSynchronize());
     if (cudaGetLastError() != cudaSuccess) return -1;
@@ -149,6 +155,7 @@ extern "C" void dgb_qubit_gpu_free(int thr_id)
         qf_x11_simd_echo_512_cpu_free(thr_id);
         cudaFree(g_d_res[thr_id]);     g_d_res[thr_id] = NULL;
         cudaFreeHost(g_h_res[thr_id]); g_h_res[thr_id] = NULL;
+        for (int s = 0; s < 2; s++) cudaEventDestroy(g_ev[thr_id][s]);
     }
     g_init[thr_id] = 0;
 }
@@ -188,36 +195,73 @@ extern "C" uint32_t dgb_qubit_gpu_fit(int device_id, uint32_t want)
     return want;
 }
 
+static uint32_t qubit_scan_legacy(int thr_id, uint32_t throughput,
+                                  uint32_t startNonce, uint32_t *secNonce);
+
+extern "C" void dgb_qubit_gpu_launch(int thr_id, int slot, uint32_t throughput,
+                                     uint32_t startNonce)
+{
+    slot &= 1;
+    g_slot_n[thr_id][slot] = throughput;
+    g_slot_start[thr_id][slot] = startNonce;
+    if (g_legacy[thr_id]) {
+        // The legacy kernels sync internally: run the batch now.
+        uint32_t sec;
+        g_slot_found[thr_id][slot][0] = qubit_scan_legacy(thr_id, throughput, startNonce, &sec);
+        g_slot_found[thr_id][slot][1] = sec;
+        return;
+    }
+    uint32_t *d_res = g_d_res[thr_id] + 2 * slot;
+    // The fused kernels only run whole 256-thread blocks. A short final
+    // batch is rounded up (it never exceeds the allocated batch) and hits
+    // past the requested range are dropped, so this GPU never submits a
+    // nonce from a neighbouring GPU's slice.
+    const uint32_t launch = (throughput + 255u) & ~255u;
+    cudaMemsetAsync(d_res, 0xff, 2 * sizeof(uint32_t));
+    st_kernel("qubit: result reset done; launching kernel 1/3 (luffa)");
+    qf_qubit_luffa512_cpu_hash_80(thr_id, launch, startNonce, g_d_hash[thr_id]);
+    st_kernel("qubit kernel 1/3 (luffa) running");
+    qf_x11_cubehash_shavite512_cpu_hash_64(thr_id, launch, g_d_hash[thr_id], g_aes[thr_id]);
+    st_kernel("qubit kernel 2/3 (cubehash+shavite) running");
+    qf_x11_simd_echo512_cpu_hash_64_final(thr_id, launch, g_d_hash[thr_id],
+                                          d_res, g_target64[thr_id], g_aes[thr_id]);
+    st_kernel("qubit kernel 3/3 (simd+echo) running");
+    cudaMemcpyAsync(g_h_res[thr_id] + 2 * slot, d_res, 2 * sizeof(uint32_t),
+                    cudaMemcpyDeviceToHost, 0);
+    cudaEventRecord(g_ev[thr_id][slot], 0);
+}
+
+extern "C" uint32_t dgb_qubit_gpu_collect(int thr_id, int slot, uint32_t *secNonce)
+{
+    slot &= 1;
+    *secNonce = UINT32_MAX;
+    if (g_legacy[thr_id]) {
+        *secNonce = g_slot_found[thr_id][slot][1];
+        return g_slot_found[thr_id][slot][0];
+    }
+    if (cudaEventSynchronize(g_ev[thr_id][slot]) != cudaSuccess)
+        return UINT32_MAX;                  // caller checks dgb_gpu_check_error()
+    const uint32_t throughput = g_slot_n[thr_id][slot];
+    const uint32_t startNonce = g_slot_start[thr_id][slot];
+    const uint32_t *res = g_h_res[thr_id] + 2 * slot;
+    uint32_t r0 = res[0], r1 = res[1];
+    if (r0 >= throughput) { r0 = r1; r1 = UINT32_MAX; }
+    if (r0 >= throughput) return UINT32_MAX;
+    if (r1 < throughput && r1 != r0) *secNonce = startNonce + r1;
+    return startNonce + r0;
+}
+
 extern "C" uint32_t dgb_qubit_gpu_scan(int thr_id, uint32_t throughput,
                                        uint32_t startNonce, uint32_t *secNonce)
 {
-    *secNonce = UINT32_MAX;
-    if (!g_legacy[thr_id]) {
-        uint32_t *res = g_h_res[thr_id];
-        // The fused kernels only run whole 256-thread blocks. A short final
-        // batch is rounded up (it never exceeds the allocated batch) and hits
-        // past the requested range are dropped, so this GPU never submits a
-        // nonce from a neighbouring GPU's slice.
-        const uint32_t launch = (throughput + 255u) & ~255u;
-        cudaMemsetAsync(g_d_res[thr_id], 0xff, 2 * sizeof(uint32_t));
-        st_kernel("qubit: result reset done; launching kernel 1/3 (luffa)");
-        qf_qubit_luffa512_cpu_hash_80(thr_id, launch, startNonce, g_d_hash[thr_id]);
-        st_kernel("qubit kernel 1/3 (luffa) running");
-        qf_x11_cubehash_shavite512_cpu_hash_64(thr_id, launch, g_d_hash[thr_id], g_aes[thr_id]);
-        st_kernel("qubit kernel 2/3 (cubehash+shavite) running");
-        qf_x11_simd_echo512_cpu_hash_64_final(thr_id, launch, g_d_hash[thr_id],
-                                              g_d_res[thr_id], g_target64[thr_id], g_aes[thr_id]);
-        st_kernel("qubit kernel 3/3 (simd+echo) running");
-        if (cudaMemcpy(res, g_d_res[thr_id], 2 * sizeof(uint32_t),
-                       cudaMemcpyDeviceToHost) != cudaSuccess)
-            return UINT32_MAX;              // caller checks dgb_gpu_check_error()
-        uint32_t r0 = res[0], r1 = res[1];
-        if (r0 >= throughput) { r0 = r1; r1 = UINT32_MAX; }
-        if (r0 >= throughput) return UINT32_MAX;
-        if (r1 < throughput && r1 != r0) *secNonce = startNonce + r1;
-        return startNonce + r0;
-    }
+    dgb_qubit_gpu_launch(thr_id, 0, throughput, startNonce);
+    return dgb_qubit_gpu_collect(thr_id, 0, secNonce);
+}
 
+static uint32_t qubit_scan_legacy(int thr_id, uint32_t throughput,
+                                  uint32_t startNonce, uint32_t *secNonce)
+{
+    *secNonce = UINT32_MAX;
     int order = 0;
     qubit_luffa512_cpu_hash_80(thr_id, throughput, startNonce, g_d_hash[thr_id], order++);
     x11_cubehash512_cpu_hash_64(thr_id, throughput, startNonce, NULL, g_d_hash[thr_id], order++);

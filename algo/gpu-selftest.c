@@ -82,6 +82,71 @@ static uint32_t qubit_scan(uint32_t t, uint32_t s, uint32_t *sec)
 }
 static void qubit_cpu(uint32_t out[8], const uint32_t hdr[20]) { qubit_hash_full(out, hdr); }
 
+// Mining queues batch k+1 (result slot 1) before reading batch k (slot 0).
+// Run two batches that way and compare with running them one at a time:
+// each hit must fall in its own batch's range and pass the CPU check, and
+// the hit counts must match (and for skein, which returns every hit, the
+// hits themselves). Returns 1 on failure.
+static int sort_u32(uint32_t *v, int n)
+{
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && v[j - 1] > v[j]; j--) { uint32_t t = v[j]; v[j] = v[j - 1]; v[j - 1] = t; }
+    return n;
+}
+static int pipe_check(const char *name, int skein, cpu_fn cpu, uint32_t hdr[20],
+                      const uint32_t target[8], uint32_t batch)
+{
+    const uint64_t target64 = ((uint64_t)target[7] << 32) | target[6];
+    uint32_t seq[2][DGB_SKEIN_MAX_HITS], pip[2][DGB_SKEIN_MAX_HITS];
+    int ns[2], np[2], bad = 0;
+    const uint32_t start = 3u * batch;
+    for (int b = 0; b < 2; b++) {            // one at a time
+        if (skein) {
+            dgb_skein_gpu_launch(g_thr, 0, batch, start + b * batch, target64);
+            ns[b] = dgb_skein_gpu_collect(g_thr, 0, seq[b]);
+        } else {
+            uint32_t sec;
+            dgb_qubit_gpu_launch(g_thr, 0, batch, start + b * batch);
+            seq[b][0] = dgb_qubit_gpu_collect(g_thr, 0, &sec);
+            seq[b][1] = sec;
+            ns[b] = (seq[b][0] != UINT32_MAX) + (sec != UINT32_MAX);
+        }
+    }
+    for (int b = 0; b < 2; b++) {            // both queued, then collected
+        if (skein) dgb_skein_gpu_launch(g_thr, b, batch, start + b * batch, target64);
+        else       dgb_qubit_gpu_launch(g_thr, b, batch, start + b * batch);
+    }
+    for (int b = 0; b < 2; b++) {
+        if (skein) np[b] = dgb_skein_gpu_collect(g_thr, b, pip[b]);
+        else {
+            uint32_t sec;
+            pip[b][0] = dgb_qubit_gpu_collect(g_thr, b, &sec);
+            pip[b][1] = sec;
+            np[b] = 0;
+            if (pip[b][0] != UINT32_MAX) pip[b][np[b]++] = pip[b][0];
+            if (sec != UINT32_MAX) pip[b][np[b]++] = sec;
+        }
+    }
+    for (int b = 0; b < 2; b++) {
+        if (np[b] != ns[b]) bad++;
+        for (int k = 0; k < np[b]; k++) {
+            uint32_t vh[8];
+            if (pip[b][k] - (start + b * batch) >= batch) { bad++; continue; }
+            hdr[19] = gswab(pip[b][k]);
+            cpu(vh, hdr);
+            if (!below(vh, target)) bad++;
+        }
+        if (skein && !bad) {
+            sort_u32(seq[b], ns[b]); sort_u32(pip[b], np[b]);
+            if (memcmp(seq[b], pip[b], ns[b] * sizeof(uint32_t))) bad++;
+        }
+    }
+    const int ok = !bad && ns[0] + ns[1] > 0;
+    fprintf(stdout, "  %-13s 2 queued batches: %d + %d hits (one at a time %d + %d)  %s\n",
+            name, np[0], np[1], ns[0], ns[1], ok ? "OK" : "FAIL");
+    return !ok;
+}
+
 // Device checks for GPU slot thr (CUDA device dev). Returns failures.
 int dgb_ccminer_algos_selftest_device(int thr, int dev)
 {
@@ -103,6 +168,8 @@ int dgb_ccminer_algos_selftest_device(int thr, int dev)
         dgb_skein_gpu_set_target(thr, target);
         dgb_selftest_step("skein: scan");
         failures += run_scan("skein:", skein_scan, skein_cpu, hdr, target, batch, 8);
+        dgb_selftest_step("skein: queued batches");
+        failures += pipe_check("skein:", 1, skein_cpu, hdr, target, batch);
         dgb_selftest_step("skein: free");
         dgb_skein_gpu_free(thr);
     } else {
@@ -130,6 +197,8 @@ int dgb_ccminer_algos_selftest_device(int thr, int dev)
             dgb_selftest_step(step);
             failures += run_scan(name, qubit_scan, qubit_cpu, hdr, target, batch, 8);
         }
+        dgb_selftest_step("qubit: queued batches");
+        failures += pipe_check("qubit:", 0, qubit_cpu, hdr, target, batch);
         dgb_qubit_gpu_set_aes(thr, 0);
         dgb_selftest_step("qubit: free");
         dgb_qubit_gpu_free(thr);

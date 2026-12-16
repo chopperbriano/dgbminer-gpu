@@ -51,6 +51,10 @@ void dgb_odo_gpu_set_target(int thr_id, const uint32_t target[8]);
 int  dgb_odo_gpu_specialized(int thr_id);
 // Switch this worker back to the generic kernel until the next key change.
 void dgb_odo_gpu_use_generic(int thr_id);
+// The per-epoch kernel is loaded for this key (mining or not).
+int  dgb_odo_gpu_spec_loaded(int thr_id);
+// Choose which loaded kernel mines: per-epoch (on) or generic (off).
+void dgb_odo_gpu_spec_enable(int thr_id, int on);
 // Self-test: build the per-epoch kernel source for these tables (no GPU
 // needed). Returns the number of placeholder values written
 // (DGB_ODO_SPEC_VALUES when complete), optionally saving it to dump_path.

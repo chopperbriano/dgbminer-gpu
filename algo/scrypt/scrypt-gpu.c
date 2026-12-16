@@ -78,7 +78,9 @@ static void sc_cat(char *line, size_t len, const char *fmt, ...)
     va_end(ap);
 }
 
-// Per GPU, once: for each lookup gap (1, 2, 4) and scratchpad layout, check
+// Per GPU, once: for each lookup gap (1, 2, 4, and 8 if 4 won so far:
+// recomputing more only pays on cards with compute to spare, like the RTX
+// 4090, where 1 < 2 < 4 was still rising) and scratchpad layout, check
 // the GPU's hashes against the CPU and time the ones that pass; keep the
 // fastest pair. Low gaps store every block (memory-bound); higher gaps store
 // fewer and recompute (compute-bound), so which wins depends on the card's
@@ -98,7 +100,8 @@ static int scrypt_pick(int thr_id, int device_id, uint32_t N, uint32_t cap,
     uint32_t tried = 0;
 
     for (int gi = 0; gi < 4; gi++) {
-        if (forced_gap ? gaps[gi] != forced_gap : gaps[gi] == 8) continue;
+        if (forced_gap ? gaps[gi] != forced_gap
+                       : gaps[gi] == 8 && g_pick[thr_id].gap != 4) continue;
         dgb_scrypt_gpu_prefer_gap(thr_id, gaps[gi]);
         dgb_scrypt_gpu_prefer_layout(thr_id, forced_lay);
         if (dgb_scrypt_gpu_init(thr_id, device_id, N, cap, NULL, 0) != 0) {

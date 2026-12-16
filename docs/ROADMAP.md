@@ -15,6 +15,11 @@ anything ported.
       future cards. One exe covers them all; flexibility beats exe size.
       Stay on the CUDA 12.x toolkit: 13.x drops sm_52/61/70.
 - [x] Compress the fatbin for size (`--compress-mode=size`, CUDA 12.8+).
+- [x] Double-buffered launches for qubit and skein (2x RTX 4090 bench:
+      92-98% GPU load). Batch k+1 is queued before batch k's result is read;
+      the qubit batch cap went from 2^21 to 2^22 and skein's from 2^25 to
+      2^28 (both were well under the 60 ms target). `--selftest` checks two
+      queued batches against one-at-a-time runs.
 - [ ] Double-buffered launches for odo, sha256d and scrypt. While the GPU runs
       batch N+1, the CPU checks batch N's nonces. Low priority: batches run
       for tens of ms, and the host gap between them is about 0.1 ms, so the

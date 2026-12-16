@@ -490,6 +490,7 @@ struct OdoSpec {
     CUfunction  scan, one;
     CUdeviceptr c_odo, c_header, c_target;
     int         ok;
+    int         off;    // loaded but the generic kernel is mining (it timed faster)
 };
 static OdoSpec g_spec[MAX_GPUS];
 
@@ -621,7 +622,20 @@ extern "C" int dgb_odo_spec_ptx_check(const DgbOdoTables *t, const char *dump_pa
 
 extern "C" int dgb_odo_gpu_specialized(int thr_id)
 {
+    return thr_id >= 0 && thr_id < MAX_GPUS && g_spec[thr_id].ok && !g_spec[thr_id].off;
+}
+
+// Loaded for this key (whether or not it is the one mining).
+extern "C" int dgb_odo_gpu_spec_loaded(int thr_id)
+{
     return thr_id >= 0 && thr_id < MAX_GPUS && g_spec[thr_id].ok;
+}
+
+// Mine with the per-epoch kernel (on != 0) or the generic one; both stay
+// loaded, so the miner can time them against each other.
+extern "C" void dgb_odo_gpu_spec_enable(int thr_id, int on)
+{
+    if (thr_id >= 0 && thr_id < MAX_GPUS) g_spec[thr_id].off = !on;
 }
 
 // Drop to the generic kernel (e.g. after a failed self-check).
@@ -672,14 +686,14 @@ extern "C" int dgb_odo_gpu_set_tables(int thr_id, const DgbOdoTables *t)
 extern "C" void dgb_odo_gpu_set_header(int thr_id, const uint32_t header[20])
 {
     cudaMemcpyToSymbol(d_header, header, 80, 0, cudaMemcpyHostToDevice);
-    if (dgb_odo_gpu_specialized(thr_id))
+    if (dgb_odo_gpu_spec_loaded(thr_id))
         cu.MemcpyHtoD(g_spec[thr_id].c_header, header, 80);
 }
 
 extern "C" void dgb_odo_gpu_set_target(int thr_id, const uint32_t target[8])
 {
     cudaMemcpyToSymbol(d_target, target, 32, 0, cudaMemcpyHostToDevice);
-    if (dgb_odo_gpu_specialized(thr_id))
+    if (dgb_odo_gpu_spec_loaded(thr_id))
         cu.MemcpyHtoD(g_spec[thr_id].c_target, target, 32);
 }
 

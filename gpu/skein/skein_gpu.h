@@ -32,6 +32,15 @@ uint32_t dgb_skein_gpu_scan(int thr_id, uint32_t throughput,
                             uint32_t startNonce, uint64_t target64,
                             uint32_t *secNonce);
 
+// The same, split so the GPU never waits on the host: queue a batch into
+// result slot 0 or 1, then collect the other slot while it runs. collect
+// waits for the slot's batch and writes up to DGB_SKEIN_MAX_HITS candidate
+// nonces to out (re-check each on the CPU); returns how many.
+#define DGB_SKEIN_MAX_HITS 15
+void dgb_skein_gpu_launch(int thr_id, int slot, uint32_t throughput,
+                          uint32_t startNonce, uint64_t target64);
+int  dgb_skein_gpu_collect(int thr_id, int slot, uint32_t *out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -15,6 +15,7 @@
 
 #include "ccminer_compat.h"
 #include "cuda_helper.h"
+#include "skein_gpu.h"
 
 // Defined in cuda_skein512.cu — generic Skein-512 80-byte header hasher.
 // No extern "C" here — these match the definitions, which use C++ linkage.
@@ -229,8 +230,10 @@ static int       g_init[MAX_GPUS]   = { 0 };
 static int       g_sm5[MAX_GPUS]    = { 0 };
 
 static int       g_fast[MAX_GPUS]  = { 0 };     // 1 = alexis78 kernel
-static uint32_t *g_d_sres[MAX_GPUS] = { NULL };  // fast path: count + nonces
-static uint32_t *g_h_sres[MAX_GPUS] = { NULL };  // pinned
+static uint32_t *g_d_sres[MAX_GPUS] = { NULL };  // fast path: 2 slots of count + nonces
+static uint32_t *g_h_sres[MAX_GPUS] = { NULL };  // pinned, same layout
+static cudaEvent_t g_sev[MAX_GPUS][2];           // slot's results are on the host
+static uint32_t  g_sfound[MAX_GPUS][2][2];       // other paths: results kept here
 
 // DGB_SKEIN_LEGACY=1 selects the tpruvot kernel (for A/B benchmarks).
 static int skein_want_legacy(void)
@@ -258,8 +261,10 @@ extern "C" int dgb_skein_gpu_init(int thr_id, int device_id, uint32_t throughput
     g_fast[thr_id] = g_sm5[thr_id] && !skein_want_legacy();
 
     if (g_fast[thr_id]) {
-        CUDA_SAFE_CALL(cudaMalloc(&g_d_sres[thr_id], SF_MAX_RESULTS * sizeof(uint32_t)));
-        CUDA_SAFE_CALL(cudaMallocHost(&g_h_sres[thr_id], SF_MAX_RESULTS * sizeof(uint32_t)));
+        CUDA_SAFE_CALL(cudaMalloc(&g_d_sres[thr_id], 2 * SF_MAX_RESULTS * sizeof(uint32_t)));
+        CUDA_SAFE_CALL(cudaMallocHost(&g_h_sres[thr_id], 2 * SF_MAX_RESULTS * sizeof(uint32_t)));
+        for (int s = 0; s < 2; s++)
+            CUDA_SAFE_CALL(cudaEventCreateWithFlags(&g_sev[thr_id][s], cudaEventDisableTiming));
     } else if (g_sm5[thr_id]) {
         skeincoin_init(thr_id);
     } else {
@@ -281,6 +286,7 @@ extern "C" void dgb_skein_gpu_free(int thr_id)
     if (g_fast[thr_id]) {
         cudaFree(g_d_sres[thr_id]);     g_d_sres[thr_id] = NULL;
         cudaFreeHost(g_h_sres[thr_id]); g_h_sres[thr_id] = NULL;
+        for (int s = 0; s < 2; s++) cudaEventDestroy(g_sev[thr_id][s]);
     } else if (g_sm5[thr_id]) {
         skeincoin_free(thr_id);
     } else {
@@ -321,16 +327,12 @@ extern "C" uint32_t dgb_skein_gpu_scan(int thr_id, uint32_t throughput,
 {
     *secNonce = UINT32_MAX;
     if (g_fast[thr_id]) {
-        uint32_t *res = g_h_sres[thr_id];
-        cudaMemsetAsync(g_d_sres[thr_id], 0, sizeof(uint32_t));
-        sf_skeincoin_scan(throughput, startNonce, g_d_sres[thr_id], (uint32_t)(target64 >> 32));
-        if (cudaMemcpy(res, g_d_sres[thr_id], SF_MAX_RESULTS * sizeof(uint32_t),
-                       cudaMemcpyDeviceToHost) != cudaSuccess)
-            return UINT32_MAX;              // caller checks dgb_gpu_check_error()
-        // res[0] counts hits on word 7 alone; the caller re-checks each on the CPU.
-        if (res[0] == 0) return UINT32_MAX;
-        if (res[0] >= 2) *secNonce = res[2];
-        return res[1];
+        uint32_t hits[DGB_SKEIN_MAX_HITS];
+        dgb_skein_gpu_launch(thr_id, 0, throughput, startNonce, target64);
+        const int n = dgb_skein_gpu_collect(thr_id, 0, hits);
+        if (n == 0) return UINT32_MAX;
+        if (n >= 2) *secNonce = hits[1];
+        return hits[0];
     }
     if (g_sm5[thr_id]) {
         return skeincoin_hash_sm5(thr_id, throughput, startNonce, 1,
@@ -342,4 +344,43 @@ extern "C" uint32_t dgb_skein_gpu_scan(int thr_id, uint32_t throughput,
         return cuda_check_hash(thr_id, throughput, startNonce,
                                g_d_hash[thr_id]);
     }
+}
+
+extern "C" void dgb_skein_gpu_launch(int thr_id, int slot, uint32_t throughput,
+                                     uint32_t startNonce, uint64_t target64)
+{
+    slot &= 1;
+    if (!g_fast[thr_id]) {
+        // The other paths sync internally: run the batch now.
+        uint32_t sec;
+        g_sfound[thr_id][slot][0] = dgb_skein_gpu_scan(thr_id, throughput, startNonce, target64, &sec);
+        g_sfound[thr_id][slot][1] = sec;
+        return;
+    }
+    uint32_t *d_res = g_d_sres[thr_id] + slot * SF_MAX_RESULTS;
+    cudaMemsetAsync(d_res, 0, sizeof(uint32_t));
+    sf_skeincoin_scan(throughput, startNonce, d_res, (uint32_t)(target64 >> 32));
+    cudaMemcpyAsync(g_h_sres[thr_id] + slot * SF_MAX_RESULTS, d_res,
+                    SF_MAX_RESULTS * sizeof(uint32_t), cudaMemcpyDeviceToHost, 0);
+    cudaEventRecord(g_sev[thr_id][slot], 0);
+}
+
+extern "C" int dgb_skein_gpu_collect(int thr_id, int slot, uint32_t *out)
+{
+    slot &= 1;
+    int n = 0;
+    if (!g_fast[thr_id]) {
+        const uint32_t *f = g_sfound[thr_id][slot];
+        if (f[0] != UINT32_MAX) out[n++] = f[0];
+        if (f[1] != UINT32_MAX && f[1] != f[0]) out[n++] = f[1];
+        return n;
+    }
+    if (cudaEventSynchronize(g_sev[thr_id][slot]) != cudaSuccess)
+        return 0;                           // caller checks dgb_gpu_check_error()
+    // res[0] counts hits on word 7 alone (it can exceed the slots); the
+    // caller re-checks each on the CPU.
+    const uint32_t *res = g_h_sres[thr_id] + slot * SF_MAX_RESULTS;
+    n = res[0] < (uint32_t)DGB_SKEIN_MAX_HITS ? (int)res[0] : DGB_SKEIN_MAX_HITS;
+    for (int i = 0; i < n; i++) out[i] = res[1 + i];
+    return n;
 }

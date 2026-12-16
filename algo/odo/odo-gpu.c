@@ -26,6 +26,65 @@ static DgbOdoTables g_tables[ODO_MAX_THR];
 // Largest adaptive batch; no odo buffer scales with the batch size.
 #define ODO_AUTO_MAX (1u << 25)
 
+// Per-epoch vs generic kernel. The per-epoch one is JIT-compiled by the
+// driver from PTX with the key's constants folded in; the generic one is
+// compiled ahead of time for each GPU generation. Which is faster depends
+// on the GPU and driver (on an RTX 4090 with driver 13.5 the generic one
+// won by ~4%), so after the self-check both are timed on alternating
+// batches and the faster one mines until the next key (every 10 days).
+// DGB_ODO_EPOCH=1 keeps the per-epoch kernel without timing;
+// DGB_ODO_GENERIC=1 never builds it.
+static int odo_want_epoch(void)
+{
+    const char *e = getenv("DGB_ODO_EPOCH");
+    return e && *e && *e != '0';
+}
+
+static double odo_time_kernel(int thr_id, int epoch, uint32_t batch, uint32_t start)
+{
+    uint32_t found[8];
+    dgb_odo_gpu_spec_enable(thr_id, epoch);
+    const double t0 = gpu_now_ms();
+    if (dgb_odo_gpu_scan(thr_id, batch, start, found, 8) < 0) return -1.0;
+    return gpu_now_ms() - t0;
+}
+
+// cpu_h: the CPU hash of nonce `start`, which the epoch kernel just matched.
+static void odo_pick_kernel(int thr_id, uint32_t start, const uint32_t cpu_h[8])
+{
+    if (!dgb_odo_gpu_spec_loaded(thr_id) || odo_want_epoch()) return;
+    // The generic kernel must pass the same check before it may win.
+    uint32_t gpu_h[8];
+    dgb_odo_gpu_spec_enable(thr_id, 0);
+    if (dgb_odo_gpu_hash_one(thr_id, start, gpu_h) != 0 ||
+        memcmp(cpu_h, gpu_h, 32) != 0) {
+        applog(LOG_WARNING, "GPU #%d: odo generic kernel mismatch, keeping the epoch one", thr_id);
+        dgb_odo_gpu_spec_enable(thr_id, 1);
+        return;
+    }
+    const uint32_t batch = 1u << 21;
+    double ms[2] = { 0.0, 0.0 };     // [0] generic, [1] epoch
+    int    nb = 0;                   // timed batches per kernel
+    odo_time_kernel(thr_id, 1, batch, start);          // warm both up
+    odo_time_kernel(thr_id, 0, batch, start);
+    while (nb < 64 && (nb < 8 || ms[0] < 150.0 || ms[1] < 150.0)) {
+        // alternate which goes first so a clock ramp hits both alike
+        for (int k = 0; k < 2; k++) {
+            const int epoch = (nb + k) & 1;
+            const double t = odo_time_kernel(thr_id, epoch, batch, start);
+            if (t < 0) { dgb_odo_gpu_spec_enable(thr_id, 1); return; }
+            ms[epoch] += t;
+        }
+        nb++;
+    }
+    const int epoch = ms[1] <= ms[0];
+    const double nonces = (double)batch * nb;
+    dgb_odo_gpu_spec_enable(thr_id, epoch);
+    applog(LOG_INFO, "GPU #%d: odo kernel %s (MH/s: epoch %.1f, generic %.1f)", thr_id,
+           epoch ? "epoch" : "generic",
+           nonces / ms[1] / 1000.0, nonces / ms[0] / 1000.0);
+}
+
 static uint32_t odo_batch_size(int thr_id)
 {
     int n = gpu_intensity_for(thr_id);
@@ -110,9 +169,11 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
         if (!ok)
             applog(LOG_WARNING, "GPU #%d: odo GPU/CPU hash MISMATCH (key %08x)",
                    thr_id, key);
-        else
+        else {
             applog(LOG_INFO, "GPU #%d: odo key %08x, GPU matches CPU (%s kernel)",
                    thr_id, key, dgb_odo_gpu_specialized(thr_id) ? "epoch" : "generic");
+            odo_pick_kernel(thr_id, first_nonce, cpu_h);
+        }
     }
 
     do {

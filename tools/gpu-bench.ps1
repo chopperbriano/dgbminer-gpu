@@ -54,7 +54,7 @@ foreach ($a in $Algos) {
       Add-Run $a "legacy kernels" @{ DGB_QUBIT_LEGACY = "1" }
       if ($Full) { foreach ($l in @("4t", "sp32", "sp16")) { Add-Run $a "AES $l" @{ DGB_QUBIT_AES = $l } } }
     }
-    "odo"    { Add-Run $a "generic kernel" @{ DGB_ODO_GENERIC = "1" } }
+    "odo"    { Add-Run $a "generic kernel" @{ DGB_ODO_GENERIC = "1" }; Add-Run $a "epoch kernel" @{ DGB_ODO_EPOCH = "1" } }
     "scrypt" {
       if ($Full) {
         foreach ($g in @("1", "2", "4")) { foreach ($l in @("thread", "warp")) {
@@ -181,7 +181,7 @@ foreach ($r in $runs) {
 
   $lines = @(Get-Content $log -ErrorAction SilentlyContinue) + @(Get-Content "$log.err" -ErrorAction SilentlyContinue)
   # What each GPU picked, plus anything that went wrong.
-  $picks = $lines | Where-Object { $_ -match "GPU #\d+: (odo key|qubit AES|scrypt|skein|sha256d)" -or $_ -match "(?i)fail|mismatch|error|retry" }
+  $picks = $lines | Where-Object { $_ -match "GPU #\d+: (odo key|odo kernel|qubit AES|scrypt|skein|sha256d)" -or $_ -match "(?i)fail|mismatch|error|retry" }
   foreach ($l in $picks) { [void]$notes.Add(("{0} ({1}): {2}" -f $r.algo, $r.label, ($l -replace "^\[[^\]]*\]\s*", ""))) }
   if ($died) { [void]$notes.Add(("{0} ({1}): miner exited early" -f $r.algo, $r.label)) }
 
@@ -217,7 +217,7 @@ W "| Algo | Variant | GPU | Hashrate | Power | Per watt | Max temp | SM clock | 
 W "|---|---|---|---:|---:|---:|---:|---:|---:|---|"
 foreach ($row in $rows) { W ("| " + ($row -join " | ") + " |") }
 W ""
-W "GPU load is the share of time a kernel was running. Below about 98% the GPU waits on the host between batches; \"Limited by\" shows the power limit or temperature holding the clock down."
+W 'GPU load is the share of time a kernel was running. Below about 98% the GPU waits on the host between batches; "Limited by" shows the power limit or temperature holding the clock down.'
 W ""
 W "## Startup picks and warnings"
 W ""

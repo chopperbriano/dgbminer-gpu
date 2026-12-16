@@ -26,9 +26,10 @@ static uint32_t qubit_want_batch(int thr_id)
     return 1u << n;
 }
 
-// Largest adaptive batch: 2^21 nonces is ~2.5 GB of buffers, further capped
+// Largest adaptive batch: 2^22 nonces is ~5 GB of buffers (~20 ms on an RTX
+// 4090; fewer, longer launches cut the kernels' tail waves), further capped
 // by free VRAM (dgb_qubit_gpu_fit).
-#define QUBIT_AUTO_MAX (1u << 21)
+#define QUBIT_AUTO_MAX (1u << 22)
 
 static int      g_inited[16] = { 0 };
 static uint32_t g_batch[16];   // largest batch allowed (fixed size, or auto ceiling)
@@ -55,14 +56,18 @@ static int qubit_alloc(int thr_id, int device_id, uint32_t want)
 // real batches (about a second) and the fastest is kept.
 // DGB_QUBIT_AES=4t|sp32|sp16 skips the timing and uses that layout.
 // ---------------------------------------------------------------------------
-#define QUBIT_TUNE_WARMUP 6   // batches before timing, while the batch size settles
-#define QUBIT_TUNE_ROUNDS 4   // timed batches per layout
+// Timing on a real GPU (RTX 4090) showed the first layout losing ~25%
+// when it was always timed first while clocks and the batch size were
+// still ramping. So: a longer warm-up, the starting layout rotates each
+// round, and each layout's score is the median of its per-batch rates.
+#define QUBIT_TUNE_WARMUP 20  // batches before timing, while clocks and batch size settle
+#define QUBIT_TUNE_ROUNDS 6   // timed batches per layout
 
 static int      g_cand[16][DGB_QUBIT_AES_COUNT];
 static int      g_ncand[16];
 static int      g_tune_step[16];   // -1 when done
-static double   g_tune_ms[16][DGB_QUBIT_AES_COUNT];
-static uint64_t g_tune_n[16][DGB_QUBIT_AES_COUNT];
+static double   g_tune_r[16][DGB_QUBIT_AES_COUNT][QUBIT_TUNE_ROUNDS];  // kH/s per batch
+static int      g_tune_k[16][DGB_QUBIT_AES_COUNT];
 
 // Scan a fixed header with a target 1 in 256 hashes meets; every nonce the
 // GPU returns must pass on the CPU. A broken layout fails with near certainty.
@@ -113,8 +118,8 @@ static void qubit_aes_setup(int thr_id)
     dgb_qubit_gpu_set_aes(thr_id, g_cand[thr_id][0]);
     if (g_ncand[thr_id] > 1) {
         g_tune_step[thr_id] = 0;
-        memset(g_tune_ms[thr_id], 0, sizeof(g_tune_ms[thr_id]));
-        memset(g_tune_n[thr_id], 0, sizeof(g_tune_n[thr_id]));
+        memset(g_tune_r[thr_id], 0, sizeof(g_tune_r[thr_id]));
+        memset(g_tune_k[thr_id], 0, sizeof(g_tune_k[thr_id]));
     } else if (count > 1)
         applog(LOG_INFO, "GPU #%d: qubit AES layout %s", thr_id,
                dgb_qubit_aes_name(g_cand[thr_id][0]));
@@ -125,7 +130,8 @@ static int qubit_tune_pick(int thr_id)
 {
     const int step = g_tune_step[thr_id];
     if (step < QUBIT_TUNE_WARMUP) return -1;
-    const int aes = g_cand[thr_id][(step - QUBIT_TUNE_WARMUP) % g_ncand[thr_id]];
+    const int n = g_ncand[thr_id], t = step - QUBIT_TUNE_WARMUP;
+    const int aes = g_cand[thr_id][(t % n + t / n) % n];   // rotate the start each round
     dgb_qubit_gpu_set_aes(thr_id, aes);
     return aes;
 }
@@ -134,10 +140,8 @@ static int qubit_tune_pick(int thr_id)
 static void qubit_tune_record(int thr_id, int aes, uint32_t nonces, double ms)
 {
     if (g_tune_step[thr_id] < 0) return;
-    if (aes >= 0) {
-        g_tune_ms[thr_id][aes] += ms;
-        g_tune_n[thr_id][aes]  += nonces;
-    }
+    if (aes >= 0 && ms > 0.0 && g_tune_k[thr_id][aes] < QUBIT_TUNE_ROUNDS)
+        g_tune_r[thr_id][aes][g_tune_k[thr_id][aes]++] = nonces / ms;
     if (++g_tune_step[thr_id] < QUBIT_TUNE_WARMUP + QUBIT_TUNE_ROUNDS * g_ncand[thr_id])
         return;
     int best = g_cand[thr_id][0];
@@ -145,8 +149,13 @@ static void qubit_tune_record(int thr_id, int aes, uint32_t nonces, double ms)
     char line[160] = "";
     for (int i = 0; i < g_ncand[thr_id]; i++) {
         const int a = g_cand[thr_id][i];
-        const double rate = g_tune_ms[thr_id][a] > 0.0
-                          ? g_tune_n[thr_id][a] / g_tune_ms[thr_id][a] : 0.0;   // kH/s
+        // median of this layout's batch rates (kH/s)
+        double r[QUBIT_TUNE_ROUNDS];
+        const int k = g_tune_k[thr_id][a];
+        memcpy(r, g_tune_r[thr_id][a], sizeof(r));
+        for (int x = 1; x < k; x++)
+            for (int y = x; y > 0 && r[y - 1] > r[y]; y--) { double tmp = r[y]; r[y] = r[y - 1]; r[y - 1] = tmp; }
+        const double rate = k == 0 ? 0.0 : (k & 1) ? r[k / 2] : (r[k / 2 - 1] + r[k / 2]) / 2.0;
         snprintf(line + strlen(line), sizeof(line) - strlen(line), "%s%s %.0f",
                  i ? ", " : "", dgb_qubit_aes_name(a), rate);
         if (rate > best_rate) { best_rate = rate; best = a; }
@@ -170,6 +179,33 @@ static void qubit_forget(int thr_id)
 void qubit_gpu_release(int thr_id)
 {
     if (thr_id >= 0 && thr_id < 16 && g_inited[thr_id]) qubit_forget(thr_id);
+}
+
+// Wait for the batch in `slot`, time it, and submit what it found.
+// Returns 0 after a GPU error (the caller drops its state).
+static int qubit_collect(struct work *work, struct thr_info *mythr, uint32_t *endiandata,
+                         int slot, uint32_t nonces, int tuning, double *t_mark)
+{
+    const int thr_id = mythr->id;
+    uint32_t found[2];
+    found[0] = dgb_qubit_gpu_collect(thr_id, slot, &found[1]);
+    const double now = gpu_now_ms(), ms = now - *t_mark;
+    *t_mark = now;
+    if (dgb_gpu_check_error()) return 0;
+    gpu_batch_record(thr_id, nonces, ms, g_batch[thr_id]);
+    qubit_tune_record(thr_id, tuning, nonces, ms);
+    gpu_worker_ok(thr_id);
+    for (int k = 0; k < 2; k++) {
+        if (found[k] == UINT32_MAX) continue;
+        uint32_t vhash[8];
+        endiandata[19] = swab32(found[k]);
+        qubit_hash_full(vhash, endiandata);
+        if (valid_hash(vhash, work->target)) {
+            work->data[19] = found[k];
+            submit_solution(work, vhash, mythr);
+        }
+    }
+    return 1;
 }
 
 int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
@@ -206,46 +242,51 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
     dgb_qubit_gpu_set_block_80(thr_id, endiandata);
     dgb_qubit_gpu_set_target(thr_id, ptarget);
 
-    do {
-        uint32_t throughput = gpu_batch_next(thr_id, g_batch[thr_id], g_batch[thr_id]);
-        if (throughput > g_alloc[thr_id] &&
-            qubit_alloc(thr_id, gpu_device_for_thread(thr_id), throughput) != 0) {
-            qubit_forget(thr_id);
-            gpu_worker_failed(thr_id, "qubit buffer resize failed (out of GPU memory?)");
-            break;
-        }
-        if ((uint64_t)n + throughput > max_nonce)
-            throughput = max_nonce - n;
-        if (throughput == 0) break;
-
-        uint32_t found[2];
-        const int tuning = qubit_tune_pick(thr_id);
-        const double t0 = gpu_now_ms();
-        found[0] = dgb_qubit_gpu_scan(thr_id, throughput, n, &found[1]);
-        const double ms = gpu_now_ms() - t0;
-        gpu_batch_record(thr_id, throughput, ms, g_batch[thr_id]);
-        qubit_tune_record(thr_id, tuning, throughput, ms);
-        if (dgb_gpu_check_error()) {
-            qubit_forget(thr_id);
-            gpu_worker_failed(thr_id, "qubit kernel failed");
-            break;
-        }
-        gpu_worker_ok(thr_id);
-
-        for (int k = 0; k < 2; k++) {
-            if (found[k] == UINT32_MAX) continue;
-            uint32_t vhash[8];
-            endiandata[19] = swab32(found[k]);
-            qubit_hash_full(vhash, endiandata);
-            if (valid_hash(vhash, ptarget)) {
-                pdata[19] = found[k];
-                submit_solution(work, vhash, mythr);
+    // Pipelined: batch k+1 is queued before batch k's result is read, so the
+    // GPU never waits on the host between batches. A batch's time is from
+    // the previous collect (or the first launch) to its own collect.
+    int have = 0, slot = 0, pend_tune = -1;
+    uint32_t pend_n = 0;
+    double t_mark = gpu_now_ms();
+    for (;;) {
+        uint32_t throughput = 0;
+        int tuning = -1;
+        if (n < max_nonce && !work_restart[thr_id].restart) {
+            throughput = gpu_batch_next(thr_id, g_batch[thr_id], g_batch[thr_id]);
+            if (throughput > g_alloc[thr_id]) {
+                // A bigger batch needs new buffers: let the queued batch finish first.
+                if (have && !qubit_collect(work, mythr, endiandata, slot ^ 1, pend_n,
+                                           pend_tune, &t_mark))
+                    goto failed;
+                have = 0;
+                if (qubit_alloc(thr_id, gpu_device_for_thread(thr_id), throughput) != 0) {
+                    qubit_forget(thr_id);
+                    gpu_worker_failed(thr_id, "qubit buffer resize failed (out of GPU memory?)");
+                    break;
+                }
+                t_mark = gpu_now_ms();
             }
+            if ((uint64_t)n + throughput > max_nonce)
+                throughput = max_nonce - n;
         }
-
-        n += throughput;
-
-    } while (n < max_nonce && !work_restart[thr_id].restart);
+        if (throughput) {
+            tuning = qubit_tune_pick(thr_id);
+            if (!have) t_mark = gpu_now_ms();
+            dgb_qubit_gpu_launch(thr_id, slot, throughput, n);
+            n += throughput;
+        }
+        if (have && !qubit_collect(work, mythr, endiandata, slot ^ 1, pend_n,
+                                   pend_tune, &t_mark))
+            goto failed;
+        if (!throughput) break;
+        have = 1; pend_n = throughput; pend_tune = tuning; slot ^= 1;
+    }
+    if (0) {
+failed:
+        // The batch still queued (if any) belongs to a context that is gone.
+        qubit_forget(thr_id);
+        gpu_worker_failed(thr_id, "qubit kernel failed");
+    }
 
     *hashes_done = n - first_nonce;
     pdata[19] = n;
