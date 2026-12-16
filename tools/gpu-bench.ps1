@@ -57,7 +57,7 @@ foreach ($a in $Algos) {
     "odo"    { Add-Run $a "generic kernel" @{ DGB_ODO_GENERIC = "1" }; Add-Run $a "epoch kernel" @{ DGB_ODO_EPOCH = "1" } }
     "scrypt" {
       if ($Full) {
-        foreach ($g in @("1", "2", "4")) { foreach ($l in @("thread", "warp")) {
+        foreach ($g in @("1", "2", "4", "8", "16")) { foreach ($l in @("thread", "warp", "pad")) {
           Add-Run $a "gap $g $l" @{ DGB_SCRYPT_GAP = $g; DGB_SCRYPT_LAYOUT = $l } } }
       }
     }

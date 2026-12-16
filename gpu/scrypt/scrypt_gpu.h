@@ -25,8 +25,9 @@ void dgb_scrypt_gpu_set_block_80(int thr_id, const uint32_t pdata[20],
 int  dgb_scrypt_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
                          uint32_t *nonces, int max_nonces);
 // Scratchpad layouts (see scrypt_gpu.cu): 0 "thread", 1 "warp" (default
-// after init). Both share the allocation; switch any time between scans.
-#define DGB_SCRYPT_LAYOUTS 2
+// after init), 2 "pad" (thread with spacing between hashes). All share the
+// allocation; switch any time between scans.
+#define DGB_SCRYPT_LAYOUTS 3
 int  dgb_scrypt_gpu_set_layout(int thr_id, int layout);   // 0, or -1 if unusable
 int  dgb_scrypt_gpu_layout(int thr_id);
 // Layout the next init sizes its batch (one resident wave) for; -1 = the

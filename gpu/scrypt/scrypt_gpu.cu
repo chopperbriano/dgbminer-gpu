@@ -337,13 +337,14 @@ void scrypt_pbkdf_in_k(uint32_t threads, uint32_t startNonce, uint4 *__restrict_
 
 template <int GAP>
 __global__ __launch_bounds__(SC_TPB_ROMIX)
-void scrypt_romix_k(uint32_t threads, uint32_t N, uint4 *__restrict__ g_X, uint32_t *__restrict__ g_V)
+void scrypt_romix_k(uint32_t threads, uint32_t N, uint4 *__restrict__ g_X, uint32_t *__restrict__ g_V,
+                    uint32_t vstride)
 {
     const uint32_t tid = blockDim.x * blockIdx.x + threadIdx.x;
     if (tid >= threads) return;
     uint32_t X[32];
     sc_load(X, (const uint32_t *)(g_X + (size_t)tid * 8));
-    sc_romix<GAP>(X, g_V + (size_t)tid * (N / GAP) * 32, N);
+    sc_romix<GAP>(X, g_V + (size_t)tid * vstride, N);
     sc_store((uint32_t *)(g_X + (size_t)tid * 8), X);
 }
 
@@ -427,7 +428,7 @@ void scrypt_pbkdf_out_k(uint32_t threads, uint32_t startNonce, const uint4 *__re
 // ---------------------------------------------------------------------------
 struct ScryptThr {
     int       init;
-    int       layout;   // 0 "thread", 1 "warp"
+    int       layout;   // 0 "thread", 1 "warp", 2 "pad"
     int       w_ok;     // "warp" usable (its 32-bit offsets cover the scratchpad)
     uint32_t  N, gap, batch;
     uint4    *d_X;
@@ -458,13 +459,13 @@ static void sc_precompute(ScryptPre *p, const uint32_t pdata[20], const uint32_t
     p->target7 = target ? target[7] : 0;
 }
 
-static const char *const g_layout_name[DGB_SCRYPT_LAYOUTS] = { "thread", "warp" };
+static const char *const g_layout_name[DGB_SCRYPT_LAYOUTS] = { "thread", "warp", "pad" };
 
 template <int GAP>
 static int sc_occ(int layout)
 {
     int nb = 0;
-    if (layout) cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, scrypt_romix_w<GAP>, SC_TPB_ROMIX, 0);
+    if (layout == 1) cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, scrypt_romix_w<GAP>, SC_TPB_ROMIX, 0);
     else        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, scrypt_romix_k<GAP>, SC_TPB_ROMIX, 0);
     return nb;
 }
@@ -570,7 +571,7 @@ extern "C" int dgb_scrypt_gpu_init(int thr_id, int device_id, uint32_t N, uint32
         uint64_t wave = (uint64_t)prop.multiProcessorCount *
                         (uint64_t)sc_romix_blocks_per_sm(gap, g_pref[thr_id]) * SC_TPB_ROMIX;
         if (max_batch && wave > max_batch) wave = max_batch;
-        const uint64_t per_hash = (uint64_t)128 * (N / gap) + 128;
+        const uint64_t per_hash = (uint64_t)128 * (N / gap) + 256;   // + X, + pad block
         if (wave * per_hash <= budget || gap == 16) {
             batch = (uint32_t)wave;
             while (batch > SC_TPB_ROMIX && (uint64_t)batch * per_hash > budget) batch >>= 1;
@@ -581,7 +582,8 @@ extern "C" int dgb_scrypt_gpu_init(int thr_id, int device_id, uint32_t N, uint32
     if (batch < SC_TPB_ROMIX) batch = SC_TPB_ROMIX;
 
     const size_t v_bytes = (size_t)batch * (N / gap) * 128;
-    if (cudaMalloc(&t->d_V, v_bytes) != cudaSuccess ||
+    // + one block per hash for the "pad" layout's spacing
+    if (cudaMalloc(&t->d_V, v_bytes + (size_t)batch * 128) != cudaSuccess ||
         cudaMalloc(&t->d_X, (size_t)batch * 128) != cudaSuccess ||
         cudaMalloc(&t->d_res, (1 + SC_MAX_RESULTS) * sizeof(uint32_t)) != cudaSuccess ||
         cudaMallocHost(&t->h_res, (1 + SC_MAX_RESULTS) * sizeof(uint32_t)) != cudaSuccess)
@@ -637,12 +639,17 @@ static void sc_launch_in_romix(ScryptThr *t, uint32_t throughput, uint32_t start
         }
         return;
     }
+    // "thread": each hash's scratchpad right after the previous one. At
+    // power-of-two sizes a warp's 32 accesses then fall on the same DRAM
+    // channels; "pad" adds one 128-byte block between hashes to spread them
+    // (on an RTX 4090, gap 4 "thread" ran at half of gap 8).
+    const uint32_t vs = (t->N / t->gap) * 32 + (t->layout == 2 ? 32 : 0);
     switch (t->gap) {
-    case 1:  scrypt_romix_k<1><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
-    case 2:  scrypt_romix_k<2><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
-    case 4:  scrypt_romix_k<4><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
-    case 8:  scrypt_romix_k<8><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
-    default: scrypt_romix_k<16><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
+    case 1:  scrypt_romix_k<1><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V, vs); break;
+    case 2:  scrypt_romix_k<2><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V, vs); break;
+    case 4:  scrypt_romix_k<4><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V, vs); break;
+    case 8:  scrypt_romix_k<8><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V, vs); break;
+    default: scrypt_romix_k<16><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V, vs); break;
     }
 }
 
