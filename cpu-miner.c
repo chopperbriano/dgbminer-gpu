@@ -3249,6 +3249,8 @@ static void enable_windows_vt_mode(void)
 static HANDLE           g_con          = INVALID_HANDLE_VALUE;
 static pthread_mutex_t  g_tui_lock;
 static BOOL             g_tui_active   = FALSE;
+static BOOL             g_tui_want     = FALSE;  // console: start the TUI after option parsing
+static int              g_log_scroll   = 0;      // log lines scrolled back (0 = live)
 static SHORT            g_term_w       = 80;
 static SHORT            g_term_h       = 25;
 static SHORT            g_log_top      = TUI_HEADER_ROWS;
@@ -3502,11 +3504,17 @@ static void tui_paint_menu(void)
     SHORT menu_row = (SHORT)(g_term_h - 1);
     tui_clear_row(menu_row);
     tui_goto(0, menu_row);
-    tui_writef(" " CL_CY2
-           "[" CL_YL2 "Q" CL_CY2 "] Quit    "
-           "[" CL_YL2 "L" CL_CY2 "] Toggle log level (info/debug)    "
-           "[" CL_YL2 "Ctrl+C" CL_CY2 "] Abort"
-           CL_WHT);
+    if (g_log_scroll > 0)
+        tui_writef(" " CL_YL2 "-- scrolled back %d line%s --" CL_CY2
+               "   [" CL_YL2 "PgUp/PgDn" CL_CY2 "] Scroll   [" CL_YL2 "End" CL_CY2 "] Back to live"
+               CL_WHT, g_log_scroll, g_log_scroll == 1 ? "" : "s");
+    else
+        tui_writef(" " CL_CY2
+               "[" CL_YL2 "Q" CL_CY2 "] Quit   "
+               "[" CL_YL2 "L" CL_CY2 "] Log level   "
+               "[" CL_YL2 "PgUp/PgDn" CL_CY2 "] Scroll log   "
+               "[" CL_YL2 "Home/End" CL_CY2 "] Oldest/live"
+               CL_WHT);
 }
 
 // Circular buffer of recent log lines. Instead of scrolling the console
@@ -3514,7 +3522,7 @@ static void tui_paint_menu(void)
 // refreshes and leave trailing garbage), we store the last N lines and
 // repaint the whole log region on every new line. Simple, robust, and
 // fast enough for a mining log.
-#define TUI_LOG_BUF 256
+#define TUI_LOG_BUF 2000
 #define TUI_LINE_MAX 512
 static char g_log_buf[TUI_LOG_BUF][TUI_LINE_MAX];
 static int  g_log_count = 0;  // total lines received, wraps via modulo
@@ -3556,11 +3564,50 @@ static void tui_dbg(const char *fmt, ...)
 // ConPTY-based terminals (Windows Terminal, VSCode) which may not
 // translate WriteConsoleOutputCharacterA position writes into
 // corresponding terminal updates.
+// Copy src to dst keeping escape sequences, stopping after max_cols
+// visible characters (UTF-8 aware), so a line never wraps.
+static void tui_clip(char *dst, size_t cap, const char *src, int max_cols)
+{
+    size_t j = 0;
+    int cols = 0;
+    for (size_t i = 0; src[i] && j + 1 < cap; ) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == 0x1B && src[i+1] == '[') {
+            size_t k = i + 2;
+            while (src[k] && !(src[k] >= '@' && src[k] <= '~')) k++;
+            if (src[k]) k++;
+            if (j + (k - i) + 1 >= cap) break;
+            memcpy(dst + j, src + i, k - i);
+            j += k - i;
+            i = k;
+            continue;
+        }
+        if ((c & 0xC0) != 0x80) {           // start of a character
+            if (cols >= max_cols) break;
+            cols++;
+        }
+        dst[j++] = src[i++];
+    }
+    dst[j] = 0;
+}
+
+static int tui_log_visible(void) { return g_log_bottom - g_log_top + 1; }
+
+static int tui_scroll_max(void)
+{
+    int kept = g_log_count < TUI_LOG_BUF ? g_log_count : TUI_LOG_BUF;
+    int m = kept - tui_log_visible();
+    return m > 0 ? m : 0;
+}
+
 static void tui_repaint_log(void)
 {
-    int visible = g_log_bottom - g_log_top + 1;
+    int visible = tui_log_visible();
     if (visible <= 0) return;
-    int start = (g_log_count > visible) ? (g_log_count - visible) : 0;
+    if (g_log_scroll > tui_scroll_max()) g_log_scroll = tui_scroll_max();
+    int end = g_log_count - g_log_scroll;
+    int start = (end > visible) ? (end - visible) : 0;
+    char clipped[TUI_LINE_MAX + 64];
 
     // Paint each row via VT cursor positioning. ANSI color codes in the
     // log line are preserved so accept=green / reject=red / block=cyan
@@ -3570,10 +3617,10 @@ static void tui_repaint_log(void)
     for (int i = 0; i < visible; i++) {
         int row = g_log_top + i + 1;  // VT 1-indexed
         int idx = start + i;
-        if (idx < g_log_count) {
-            const char *line = g_log_buf[idx % TUI_LOG_BUF];
+        if (idx < end) {
+            tui_clip(clipped, sizeof clipped, g_log_buf[idx % TUI_LOG_BUF], g_term_w - 1);
             int n = snprintf(seq, sizeof seq,
-                             "\033[%d;1H\033[2K%s\033[0m", row, line);
+                             "\033[%d;1H\033[2K%s\033[0m", row, clipped);
             DWORD written;
             WriteConsoleA(g_con, seq, (DWORD)n, &written, NULL);
         } else {
@@ -3610,14 +3657,18 @@ static void tui_log_writer(const char *line)
     // chars triggers the terminal's auto-wrap at the last column, pushing
     // subsequent repaints onto the wrong row.
     int slot = g_log_count % TUI_LOG_BUF;
-    size_t maxlen = (size_t)g_term_w - 1;
-    if (maxlen >= TUI_LINE_MAX) maxlen = TUI_LINE_MAX - 1;
-    if (copy > maxlen) copy = maxlen;
+    if (copy >= TUI_LINE_MAX) copy = TUI_LINE_MAX - 1;
     memcpy(g_log_buf[slot], buf, copy);
     g_log_buf[slot][copy] = 0;
     g_log_count++;
 
-    tui_repaint_log();
+    if (g_log_scroll > 0) {
+        // keep showing the same lines; the menu says how far back we are
+        if (g_log_scroll < tui_scroll_max()) g_log_scroll++;
+        tui_repaint_log();
+        tui_paint_menu();
+    } else
+        tui_repaint_log();
 
     pthread_mutex_unlock(&g_tui_lock);
 }
@@ -3658,7 +3709,7 @@ static void tui_init(void)
     g_con = GetStdHandle(STD_OUTPUT_HANDLE);
     pthread_mutex_init(&g_tui_lock, NULL);
     tui_query_size();
-    g_log_count = 0;
+    g_log_scroll = 0;
     g_tui_active = TRUE;
 
     SetConsoleTitleA("dgbminergpu for Windows");
@@ -3699,6 +3750,7 @@ static void tui_init(void)
 
     tui_paint_header();
     tui_paint_menu();
+    tui_repaint_log();     // lines logged before the TUI started
     tui_goto(0, g_log_top);
 
     // Route applog output through the TUI's scrolling log region.
@@ -3714,6 +3766,61 @@ static void tui_init(void)
 void tui_log_write(const char *line)
 {
     tui_log_writer(line);
+}
+
+// Before the TUI starts (option parsing, GPU list): print lines plainly
+// and keep them, so the TUI shows them once it is up. A run that exits
+// during parsing (--selftest, --help, --dry-run, bad options) never
+// starts the TUI and its output stays a plain scrolling console.
+static void tui_capture_writer(const char *line)
+{
+    size_t len = strlen(line);
+    size_t copy = (len > 0 && line[len-1] == '\n') ? len - 1 : len;
+    tui_write(line);
+    if (len == 0 || line[len-1] != '\n') tui_write("\n");
+    if (copy >= TUI_LINE_MAX) copy = TUI_LINE_MAX - 1;
+    int slot = g_log_count % TUI_LOG_BUF;
+    memcpy(g_log_buf[slot], line, copy);
+    g_log_buf[slot][copy] = 0;
+    g_log_count++;
+}
+
+static void tui_capture_start(void)
+{
+    g_con = GetStdHandle(STD_OUTPUT_HANDLE);
+    pthread_mutex_init(&g_tui_lock, NULL);
+    g_tui_want = TRUE;
+    log_writer = tui_capture_writer;
+    tui_log_hooked = 1;
+}
+
+// Keyboard scrolling of the log region.
+static void tui_scroll_by(int delta)
+{
+    pthread_mutex_lock(&g_tui_lock);
+    int was = g_log_scroll;
+    g_log_scroll += delta;
+    if (g_log_scroll < 0) g_log_scroll = 0;
+    if (g_log_scroll > tui_scroll_max()) g_log_scroll = tui_scroll_max();
+    if (g_log_scroll != was) {
+        tui_repaint_log();
+        tui_paint_menu();
+    }
+    pthread_mutex_unlock(&g_tui_lock);
+}
+
+// Called by the header thread: repaint everything if the window changed size.
+static void tui_check_resize(void)
+{
+    SHORT w = g_term_w, h = g_term_h;
+    tui_query_size();
+    if (w == g_term_w && h == g_term_h) return;
+    tui_clear_screen();
+    tui_write("\033[r\033[0m");
+    tui_hide_cursor();
+    tui_paint_header();
+    tui_paint_menu();
+    tui_repaint_log();
 }
 
 // Tear down the TUI: restore cursor, stop redirecting applog.
@@ -3736,7 +3843,10 @@ static void *tui_header_thread(void *arg)
     (void)arg;
     while (g_tui_active) {
         pthread_mutex_lock(&g_tui_lock);
-        if (g_tui_active) tui_paint_header();
+        if (g_tui_active) {
+            tui_check_resize();
+            tui_paint_header();
+        }
         pthread_mutex_unlock(&g_tui_lock);
         Sleep(1000);
     }
@@ -3760,6 +3870,17 @@ static void *keyboard_watcher_thread(void *arg)
                 g_debug_enabled = opt_debug;
                 applog(LOG_NOTICE, "log level: %s",
                        opt_debug ? "debug" : "info");
+            }
+            if (ch == 0 || ch == 0xE0) {        // arrow / navigation keys
+                const int page = tui_log_visible() > 2 ? tui_log_visible() - 1 : 1;
+                switch (_getch()) {
+                case 72: tui_scroll_by(1);      break;  // Up
+                case 80: tui_scroll_by(-1);     break;  // Down
+                case 73: tui_scroll_by(page);   break;  // PgUp
+                case 81: tui_scroll_by(-page);  break;  // PgDn
+                case 71: tui_scroll_by(TUI_LOG_BUF); break;   // Home: oldest
+                case 79: tui_scroll_by(-TUI_LOG_BUF); break;  // End: live
+                }
             }
         }
         Sleep(80);
@@ -3806,13 +3927,10 @@ int main(int argc, char *argv[])
 		// lost, so plain log lines go to stdout/stderr instead.
 		pthread_t kbd_thr, hdr_thr;
 		DWORD con_mode;
-		if (GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &con_mode)) {
-			tui_init();
-			pthread_create(&kbd_thr, NULL, keyboard_watcher_thread, NULL);
-			pthread_detach(kbd_thr);
-			pthread_create(&hdr_thr, NULL, tui_header_thread, NULL);
-			pthread_detach(hdr_thr);
-		} else
+		(void)kbd_thr; (void)hdr_thr;
+		if (GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &con_mode))
+			tui_capture_start();   // TUI itself starts after option parsing
+		else
 			use_colors = FALSE;   // no ANSI escapes in log files and pipes
 	}
 #else
@@ -3990,6 +4108,18 @@ int main(int argc, char *argv[])
             }
 */
 	}
+
+#if defined(WIN32)
+	// Options are parsed and checked: switch the console to the TUI.
+	if (g_tui_want) {
+		pthread_t kbd_thr, hdr_thr;
+		tui_init();
+		pthread_create(&kbd_thr, NULL, keyboard_watcher_thread, NULL);
+		pthread_detach(kbd_thr);
+		pthread_create(&hdr_thr, NULL, tui_header_thread, NULL);
+		pthread_detach(hdr_thr);
+	}
+#endif
 
 	if (!rpc_userpass)
    {
