@@ -80,6 +80,9 @@ BOOL  is_power_of_2( int n )
   return TRUE; 
 } 
 
+extern FILE *applog_file;
+static void applog_file_write( const char *stamp, const char *fmt, va_list ap );
+
 void applog2( int prio, const char *fmt, ... )
 {
    va_list ap;
@@ -133,6 +136,13 @@ void applog2( int prio, const char *fmt, ... )
       }
       if (!use_colors)
          color = "";
+
+      if (applog_file) {
+         va_list ap2;
+         va_copy(ap2, ap);
+         applog_file_write("                      ", fmt, ap2);
+         va_end(ap2);
+      }
 
       len = 64 + (int) strlen(fmt) + 2;
       f = (char*) malloc(len);
@@ -219,6 +229,17 @@ void applog(int prio, const char *fmt, ...)
 		if (!use_colors)
 			color = "";
 
+		if (applog_file) {
+			char stamp[40];
+			va_list ap2;
+			snprintf(stamp, sizeof stamp, "[%d-%02d-%02d %02d:%02d:%02d] ",
+				tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+				tm.tm_hour, tm.tm_min, tm.tm_sec);
+			va_copy(ap2, ap);
+			applog_file_write(stamp, fmt, ap2);
+			va_end(ap2);
+		}
+
 		len = 64 + (int) strlen(fmt) + 2;
 		f = (char*) malloc(len);
 		sprintf(f, "[%d-%02d-%02d %02d:%02d:%02d]%s %s%s\n",
@@ -248,6 +269,19 @@ void applog(int prio, const char *fmt, ...)
 }
 
 void (* volatile log_writer)(const char *line) = NULL;
+
+// --log-file: every log line also goes here, without colours, flushed per
+// line so a crash or a power cut loses nothing already logged.
+FILE *applog_file = NULL;
+static void applog_file_write( const char *stamp, const char *fmt, va_list ap )
+{
+   pthread_mutex_lock( &applog_lock );
+   fputs( stamp, applog_file );
+   vfprintf( applog_file, fmt, ap );
+   fputc( '\n', applog_file );
+   fflush( applog_file );
+   pthread_mutex_unlock( &applog_lock );
+}
 volatile int tui_log_hooked = 0;
 
 void log_sw_err( char* filename, int line_number, char* msg )

@@ -1,4 +1,4 @@
-# dgbminergpu roadmap: efficiency, small core, GUI
+# DGBMiner GPU roadmap: efficiency, small core, GUI
 
 Status (2026-12): GPU paths for all 5 DigiByte algos, pool-only stratum,
 multi-GPU. Next: make every part faster and smaller, then wrap a GUI around a

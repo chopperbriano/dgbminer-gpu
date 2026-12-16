@@ -32,7 +32,7 @@ only the timing pick (`odo kernel ...` in the log) is skipped.
 | `CUDA failed to start: cudaErrorNoDevice` / `No CUDA devices detected` | Driver present, no usable NVIDIA GPU | Check Device Manager; reseat the card or riser. |
 | `CUDA failed to start: ...` after a crash | A GPU fell off the bus (below) | Restart the PC. |
 
-`dgbminergpu --selftest` fails (exit code 1) when CUDA cannot start, so a broken
+`dgbminer-gpu --selftest` fails (exit code 1) when CUDA cannot start, so a broken
 driver is caught before mining.
 
 ## "GPU is lost": cards dropping off the bus

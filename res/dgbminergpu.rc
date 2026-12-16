@@ -77,12 +77,12 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "chopperbriano"
-            VALUE "FileDescription", "dgbminergpu for Windows"
+            VALUE "FileDescription", "DGBMiner GPU"
             VALUE "FileVersion", "2.0.0.0"
-            VALUE "InternalName", "dgbminergpu"
+            VALUE "InternalName", "dgbminer-gpu"
             VALUE "LegalCopyright", "GPL v3"
-            VALUE "OriginalFilename", "dgbminergpu.exe"
-            VALUE "ProductName", "dgbminergpu for Windows"
+            VALUE "OriginalFilename", "dgbminer-gpu.exe"
+            VALUE "ProductName", "DGBMiner GPU"
             VALUE "ProductVersion", "2.0.0.0"
         END
     END

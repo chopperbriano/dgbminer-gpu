@@ -2,6 +2,7 @@
 
 
 #include <stdio.h>
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 //#include <stdBOOL .h>
@@ -59,6 +60,7 @@
 #include "algo-gate-api.h"
 #ifdef USE_CUDA
 #include "gpu_manager.h"
+#include "build_id.h"   // DGB_BUILD_ID: git commit of this build (generated)
 // Declared in gpu/ccminer_compat.h but that header pulls in CUDA runtime
 // types, so forward-declare here to keep the C host code CUDA-free.
 extern void ccminer_compat_sync(int benchmark, int quiet, int debug,
@@ -2118,7 +2120,8 @@ static void show_credits()
    // Inner width 46: 3 spaces + 43 characters of text.
    static const char *const lines[] = {
       "",
-      "dgbminergpu " PACKAGE_VERSION " for Windows",
+      "DGBMiner GPU " PACKAGE_VERSION " for Windows",
+      "build " DGB_BUILD_ID,
       "NVIDIA GPU miner for DigiByte",
       "",
       "Algos: sha256d, scrypt, skein, qubit, odo",
@@ -2304,7 +2307,7 @@ skip_feature_print:
      // Check for CPU and build incompatibilities
      if ( !cpu_has_sse2 )
      {
-        cap_printf( "A CPU with SSE2 is required to use dgbminergpu\n" );
+        cap_printf( "A CPU with SSE2 is required to use DGBMiner GPU\n" );
         return FALSE;
      }
      if ( sw_has_avx2 && !( cpu_has_avx2 && cpu_has_aes ) )
@@ -2689,6 +2692,20 @@ void parse_arg(int key, char *arg )
 	case 1111: // no-api
 		opt_no_api = TRUE;
 		break;
+	case 1112: // log-file
+	{
+		extern FILE *applog_file;
+		FILE *f = fopen( arg, "a" );
+		if ( !f )
+		{
+			fprintf( stderr, "Can't open the log file %s\n", arg );
+			exit( 1 );
+		}
+		if ( applog_file ) fclose( applog_file );
+		applog_file = f;
+		fprintf( f, "\n" );
+	}
+		break;
 	case 1110: // paused
 		miner_set_paused( -1, 1 );
 		break;
@@ -2904,7 +2921,7 @@ void parse_arg(int key, char *arg )
 		// (all detected GPUs, or the -d list if -d comes before --selftest).
 		extern int dgb_odo_selftest(void);
 		int failures = 0;
-		fprintf(stdout, "=== dgbminergpu self-test ===\n");
+		fprintf(stdout, "=== DGBMiner GPU self-test ===\n");
 		dgb_selftest_active = 1;
 		st_begin("odo: CPU reference");
 		failures += dgb_odo_selftest();
@@ -3024,6 +3041,7 @@ void parse_arg(int key, char *arg )
       opt_stratum_keepalive = TRUE;
       break;
    case 'V':
+      printf( "DGBMiner GPU " PACKAGE_VERSION " (build " DGB_BUILD_ID ")\n" );
       display_cpu_capability();
       exit(0);
 	case 'h':
@@ -3073,7 +3091,7 @@ void parse_config(json_t *config, char *ref)
 	}
 }
 
-// Payout address from the short form "dgbminergpu <algo> <address>".
+// Payout address from the short form "dgbminer-gpu <algo> <address>".
 static char *opt_payout_addr = NULL;
 
 
@@ -3277,7 +3295,7 @@ uint32_t gpu_batch_current( int thr_id )
    return ( thr_id >= 0 && thr_id < 16 ) ? gpu_batch_cur[thr_id] : 0;
 }
 
-// Short form "dgbminergpu <algo> <address> --pool URL": the address is the
+// Short form "dgbminer-gpu <algo> <address> --pool URL": the address is the
 // pool username (pools accept ADDRESS or ADDRESS.worker), password "x".
 // Only stratum pools are supported; there is no solo/getblocktemplate mode.
 // Default pool when none is given: DigiHash (digihash.digibyte.io), the
@@ -3315,14 +3333,14 @@ static void apply_simple_mode( void )
          parse_arg( 'o', (char*)url );
          pool_add_as_primary = 0;
          applog( LOG_INFO, "No pool given: using the DigiHash pool, %s", url );
-         applog( LOG_INFO, "DigiHash keeps a %s pool fee. dgbminergpu itself takes "
+         applog( LOG_INFO, "DigiHash keeps a %s pool fee. DGBMiner GPU itself takes "
                  "no fee. Give a POOL to use another pool.", fee );
       }
    }
    if ( !short_url )
    {
       fprintf( stderr, "A pool is required, e.g. "
-               "dgbminergpu odo ADDRESS pool.example.com:3333\n" );
+               "dgbminer-gpu odo ADDRESS pool.example.com:3333\n" );
       show_usage_and_exit( 1 );
    }
    if ( !have_stratum )
@@ -3336,6 +3354,30 @@ static void apply_simple_mode( void )
    {
       free( rpc_user );
       rpc_user = strdup( opt_payout_addr );
+      // No ".name" on the address: name the worker after this PC, so several
+      // rigs on one address show up as separate workers on the pool.
+      if ( !strchr( rpc_user, '.' ) )
+      {
+         char host[64] = "", name[32] = "";
+         DWORD n = sizeof host;
+         if ( GetComputerNameA( host, &n ) )
+         {
+            int j = 0;
+            for ( int i = 0; host[i] && j < (int)sizeof name - 1; i++ )
+               if ( isalnum( (unsigned char)host[i] ) || host[i] == '-' || host[i] == '_' )
+                  name[j++] = host[i];
+            name[j] = 0;
+         }
+         if ( *name )
+         {
+            char *u = (char*)malloc( strlen( rpc_user ) + strlen( name ) + 2 );
+            sprintf( u, "%s.%s", rpc_user, name );
+            free( rpc_user );
+            rpc_user = u;
+            applog( LOG_INFO, "Worker name: %s (this PC's name; add .NAME to the "
+                    "address to choose one)", name );
+         }
+      }
    }
    if ( !rpc_userpass && !*rpc_pass )
    {
@@ -3607,7 +3649,7 @@ static void tui_paint_header(void)
         const char *rpc_col = up ? CL_GR2 : CL_RED;
         const char *rpc_txt = opt_benchmark ? "BENCHMARK   "
                             : up ? "CONNECTED   " : "DISCONNECTED";
-        tui_writef(" " CL_GRN "dgbminergpu " PACKAGE_VERSION CL_WHT
+        tui_writef(" " CL_GRN "DGBMiner GPU " PACKAGE_VERSION CL_WHT
                " - DigiByte   "
                "Pool: %s%s" CL_WHT "   "
                "Level: %s%s" CL_WHT,
@@ -3620,7 +3662,7 @@ static void tui_paint_header(void)
     tui_goto(0, 2);
     tui_clear_row(2);
     tui_writef("\033[K " CL_GRY
-           "dgbminergpu | GPL v3 | NVIDIA GPU miner for DigiByte"
+           "build " DGB_BUILD_ID " | GPL v3 | NVIDIA GPU miner for DigiByte"
            CL_WHT);
 
     // Row 3: separator
@@ -3918,7 +3960,7 @@ static void tui_init(void)
     g_log_scroll = 0;
     g_tui_active = TRUE;
 
-    SetConsoleTitleA("dgbminergpu " PACKAGE_VERSION " - DigiByte GPU miner");
+    SetConsoleTitleA("DGBMiner GPU " PACKAGE_VERSION " - DigiByte GPU miner");
 
     // Diagnostic log file disabled. Set DGBMINERGPU_DEBUG=1 in the
     // environment to re-enable it for troubleshooting.
@@ -4431,7 +4473,7 @@ int main(int argc, char *argv[])
     
 #ifdef HAVE_SYSLOG_H
 	if (use_syslog)
-		openlog("dgbminergpu", LOG_PID, LOG_USER);
+		openlog("dgbminer-gpu", LOG_PID, LOG_USER);
 #endif
 
 	work_restart = (struct work_restart*) calloc(opt_n_threads, sizeof(*work_restart));
@@ -4487,6 +4529,14 @@ int main(int argc, char *argv[])
 		if (have_stratum)
 			tq_push(thr_info[stratum_thr_id].q, strdup(rpc_url));
 	}
+
+	applog( LOG_INFO, "DGBMiner GPU " PACKAGE_VERSION ", build " DGB_BUILD_ID );
+#if defined(WIN32)
+	// Keep Windows from sleeping while the miner runs (the screen may still
+	// turn off). Cleared by Windows when the process ends.
+	if ( !opt_benchmark )
+		SetThreadExecutionState( ES_CONTINUOUS | ES_SYSTEM_REQUIRED );
+#endif
 
 	if ( !opt_api_enabled && !opt_no_api && !opt_benchmark )
 	{

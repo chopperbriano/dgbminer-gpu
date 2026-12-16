@@ -1,5 +1,5 @@
 // gui.js: loaded first in the miner's dashboard page when it runs inside the
-// dgbminergpu app (build.rs injects it). In a plain browser it does nothing.
+// DGBMiner GPU app (build.rs injects it). In a plain browser it does nothing.
 //  1. The page's fetch("/1/...") goes through the app, which talks to the
 //     miner on loopback and adds the API token, so the controls just work.
 //  2. Turns the page into the app: one Start/Stop button in the top bar and

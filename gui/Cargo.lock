@@ -513,7 +513,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dgbminergpu-gui"
+name = "dgbminer-gpu-gui"
 version = "2.0.0"
 dependencies = [
  "serde",

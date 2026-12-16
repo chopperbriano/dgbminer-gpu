@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  First-run GPU check and benchmark for dgbminergpu. Writes one report file.
+  First-run GPU check and benchmark for DGBMiner GPU. Writes one report file.
 
 .DESCRIPTION
   1. Runs --selftest (every kernel on every GPU against the CPU).
@@ -33,11 +33,11 @@ $ErrorActionPreference = "Stop"
 $Algos = @($Algos | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if (-not $Exe) {
   $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-  foreach ($c in @("$here\..\build\dgbminergpu.exe", "$here\dgbminergpu.exe", ".\dgbminergpu.exe")) {
+  foreach ($c in @("$here\..\build\dgbminer-gpu.exe", "$here\dgbminer-gpu.exe", ".\dgbminer-gpu.exe")) {
     if (Test-Path $c) { $Exe = (Resolve-Path $c).Path; break }
   }
 }
-if (-not $Exe -or -not (Test-Path $Exe)) { throw "dgbminergpu.exe not found; pass -Exe <path>" }
+if (-not $Exe -or -not (Test-Path $Exe)) { throw "dgbminer-gpu.exe not found; pass -Exe <path>" }
 if (-not $Out) { $Out = Join-Path (Get-Location) ("gpu-bench-" + (Get-Date -Format "yyyyMMdd-HHmm") + ".md") }
 $tmp = Join-Path $env:TEMP ("dgbbench-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -68,13 +68,13 @@ $devArgs = @()
 if ($Devices) { $devArgs = @("-d", $Devices) }
 if ($ExtraArgs) { $devArgs += ($ExtraArgs -split "\s+" | Where-Object { $_ }) }
 $total = $runs.Count * ($Seconds + $Warmup + 5)
-Write-Host ("dgbminergpu: {0}" -f $Exe)
+Write-Host ("DGBMiner GPU: {0}" -f $Exe)
 Write-Host ("{0} benchmark runs, about {1} min. Keep the PC otherwise idle." -f $runs.Count, [math]::Ceiling($total / 60 + 1))
 
 $report = New-Object System.Text.StringBuilder
 function W($s) { [void]$report.AppendLine($s) }
 
-W "# dgbminergpu GPU benchmark"
+W "# DGBMiner GPU GPU benchmark"
 W ""
 W ("Date: {0}  " -f (Get-Date -Format "yyyy-MM-dd HH:mm"))
 W ("Exe: {0} ({1:yyyy-MM-dd HH:mm})  " -f (Split-Path -Leaf $Exe), (Get-Item $Exe).LastWriteTime)

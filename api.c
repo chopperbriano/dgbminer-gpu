@@ -5,6 +5,7 @@
 # include <winsock2.h>
 #endif
 
+#include "build_id.h"
 #include <stdio.h>
 #include <ctype.h>
 #include <stdlib.h>
@@ -318,7 +319,7 @@ static void json_summary(char *out, size_t outlen)
 
 	JAPPEND("{\"version\":");
 	p = json_str(p, end, PACKAGE_VERSION);
-	JAPPEND(",\"pid\":%lu", (unsigned long)GetCurrentProcessId());
+	JAPPEND(",\"build\":\"%s\",\"pid\":%lu", DGB_BUILD_ID, (unsigned long)GetCurrentProcessId());
 	JAPPEND(",\"algo\":");
 	p = json_str(p, end, algo);
 	int npaused = 0;

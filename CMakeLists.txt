@@ -192,7 +192,18 @@ add_custom_command(
 list(APPEND DGB_SOURCES ${_dash_c})
 
 add_executable(dgbminergpu ${DGB_SOURCES})
-set_target_properties(dgbminergpu PROPERTIES OUTPUT_NAME "dgbminergpu")
+set_target_properties(dgbminergpu PROPERTIES OUTPUT_NAME "dgbminer-gpu")   # DGBMiner GPU
+
+# build_id.h: the git commit of this build, refreshed on every build.
+add_custom_target(dgb_build_id ALL
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build_id.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_id.cmake
+    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/build_id.h
+    COMMENT "build id"
+    VERBATIM)
+add_dependencies(dgbminergpu dgb_build_id)
+target_include_directories(dgbminergpu PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
 if(WITH_CUDA)
     target_compile_definitions(dgbminergpu PRIVATE USE_CUDA=1)
@@ -277,7 +288,7 @@ if(MSVC)
         $<$<CONFIG:Release>:LINKER:/LTCG>
         $<$<CONFIG:Release>:LINKER:/OPT:REF>
         $<$<CONFIG:Release>:LINKER:/OPT:ICF>
-        # Address -> function lookup for crash reports (build/dgbminergpu.map)
+        # Address -> function lookup for crash reports (build/dgbminer-gpu.map)
         LINKER:/MAP
     )
 endif()

@@ -1,4 +1,4 @@
-// dgbminergpu GUI: runs dgbminergpu.exe as a child process and shows its
+// DGBMiner GPU app (dgbminer-gpu-gui.exe): runs dgbminer-gpu.exe as a child process and shows its
 // dashboard. The miner does all the work; this side only
 //   - keeps the settings (settings.json in the app's config folder),
 //   - starts/stops the miner with those settings and restarts it if it
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Manager, State};
 
 const ALGOS: [&str; 5] = ["odo", "qubit", "skein", "scrypt", "sha256d"];
-const MINER_EXE: &str = "dgbminergpu.exe";
+const MINER_EXE: &str = "dgbminer-gpu.exe";
 // Default pool per algo: DigiHash (digihash.digibyte.io), the lowest
 // starting-difficulty port, as in the miner. Fee 10%, odo 9.5%.
 const DEFAULT_POOLS: [(&str, &str); 5] = [
@@ -581,7 +581,7 @@ fn http(port: u16, method: &str, path: &str, body: &str, token: Option<&str>, ti
     Ok((code, rest.to_string()))
 }
 
-// pid of a dgbminergpu answering /1/summary on this port, if any.
+// pid of a DGBMiner GPU miner answering /1/summary on this port, if any.
 fn probe_port(port: u16) -> Option<u32> {
     let (code, body) = http(port, "GET", "/1/summary", "", None, Duration::from_millis(800)).ok()?;
     if code != 200 {

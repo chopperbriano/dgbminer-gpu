@@ -106,7 +106,7 @@ extern "C" void gpu_print_devices(void)
         }
     }
 #else
-    fprintf(stderr, "dgbminergpu built without CUDA support.\n");
+    fprintf(stderr, "DGBMiner GPU built without CUDA support.\n");
 #endif
 }
 

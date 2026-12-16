@@ -20,9 +20,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$exe = Join-Path $here "dgbminergpu.exe"
-if (-not (Test-Path $exe)) { $exe = Join-Path $here "..\build\dgbminergpu.exe" }
-if (-not (Test-Path $exe)) { Write-Host "dgbminergpu.exe not found next to this script"; exit 1 }
+$exe = Join-Path $here "dgbminer-gpu.exe"
+if (-not (Test-Path $exe)) { $exe = Join-Path $here "..\build\dgbminer-gpu.exe" }
+if (-not (Test-Path $exe)) { Write-Host "dgbminer-gpu.exe not found next to this script"; exit 1 }
 $exe = (Resolve-Path $exe).Path
 
 $user = if ($Address.Contains(".")) { $Address } else { "$Address.$Worker" }
@@ -30,7 +30,7 @@ $stamp = Get-Date -Format "yyyyMMdd-HHmm"
 $report = Join-Path (Get-Location) "pool-test-$stamp.md"
 $rows = @()
 
-Write-Host "dgbminergpu: $exe"
+Write-Host "DGBMiner GPU: $exe"
 Write-Host ("{0} algos x {1} min, about {2} min. Each run opens its own miner window." -f $Algos.Count, $Minutes, ($Algos.Count * ($Minutes + 0.5)))
 
 foreach ($algo in $Algos) {
@@ -69,7 +69,7 @@ foreach ($algo in $Algos) {
 }
 
 $out = @(
-    "# dgbminergpu pool test",
+    "# DGBMiner GPU pool test",
     "",
     "Date: $(Get-Date -Format 'yyyy-MM-dd HH:mm')  ",
     "Exe: $exe  ",

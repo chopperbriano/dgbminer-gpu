@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dgbminergpu</title>
+<title>DGBMiner GPU</title>
 <style>
 .viz-root {
   color-scheme: light;
@@ -48,10 +48,10 @@ h2 { font-size: 14px; font-weight: 600; margin: 0; }
 
 /* top bar: brand, algorithm, state, the one main action */
 .topbar { position: sticky; top: 0; z-index: 5; background: var(--bar); border-bottom: 1px solid var(--border); }
-.topbar .in { max-width: 1240px; margin: 0 auto; padding: 10px 20px 0; }
+.topbar .in { padding: 10px 20px 0; }
 .bar1 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-bottom: 10px; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 16px; white-space: nowrap; }
-.brand svg { width: 26px; height: 26px; flex: none; }
+.brand svg { width: 28px; height: 28px; flex: none; }
 .brand .ver { font-weight: 400; font-size: 12px; color: var(--text-secondary); }
 .pill { display: inline-block; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--axis);
         font-weight: 600; text-transform: lowercase; }
@@ -65,7 +65,7 @@ h2 { font-size: 14px; font-weight: 600; margin: 0; }
 .tabs button:hover:not(:disabled) { color: var(--text-primary); border-color: transparent; }
 .tabs button[aria-selected="true"]:hover:not(:disabled) { border-bottom-color: var(--accent); }
 
-.wrap { max-width: 1240px; margin: 0 auto; padding: 16px 20px 24px; }
+.wrap { padding: 16px 20px 24px; }   /* fills the window at any size */
 .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
 .cardhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 
@@ -151,11 +151,16 @@ details summary { cursor: pointer; color: var(--text-secondary); margin-top: 10p
 <header class="topbar"><div class="in">
   <div class="bar1">
     <div class="brand">
-      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#1f6fd1"/>
-        <rect x="6" y="10" width="20" height="11" rx="2" fill="#fff"/><circle cx="12" cy="15.5" r="3" fill="#1f6fd1"/>
-        <rect x="17" y="13" width="6" height="1.8" rx=".9" fill="#1f6fd1"/><rect x="17" y="16.4" width="6" height="1.8" rx=".9" fill="#1f6fd1"/>
-        <rect x="8" y="21" width="2" height="3" fill="#fff"/><rect x="12" y="21" width="2" height="3" fill="#fff"/></svg>
-      <span>dgbminergpu</span><span class="ver" id="ver"></span>
+      <svg viewBox="8 8 240 240" aria-hidden="true">
+        <defs><linearGradient id="lg-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b86f0"/><stop offset="1" stop-color="#0b3b8c"/></linearGradient></defs>
+        <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#lg-bg)"/>
+        <g fill="#cfe0f7"><rect x="84" y="34" width="14" height="30" rx="5"/><rect x="121" y="34" width="14" height="30" rx="5"/><rect x="158" y="34" width="14" height="30" rx="5"/>
+          <rect x="84" y="192" width="14" height="30" rx="5"/><rect x="121" y="192" width="14" height="30" rx="5"/><rect x="158" y="192" width="14" height="30" rx="5"/>
+          <rect x="34" y="84" width="30" height="14" rx="5"/><rect x="34" y="121" width="30" height="14" rx="5"/><rect x="34" y="158" width="30" height="14" rx="5"/>
+          <rect x="192" y="84" width="30" height="14" rx="5"/><rect x="192" y="121" width="30" height="14" rx="5"/><rect x="192" y="158" width="30" height="14" rx="5"/></g>
+        <rect x="56" y="56" width="144" height="144" rx="26" fill="#fff"/>
+        <path fill="#0f4fb0" d="M94 86h36c29 0 48 17 48 42s-19 42-48 42H94z M116 106v44h13c16 0 26-8 26-22s-10-22-26-22z"/></svg>
+      <span>DGBMiner GPU</span><span class="ver" id="ver"></span>
     </div>
     <div id="algoSlot"><span class="pill" id="algo" title="Algorithm">–</span></div>
     <div id="state" role="status"><span class="muted">connecting…</span></div>

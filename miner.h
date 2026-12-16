@@ -639,10 +639,10 @@ const char* algo_name( enum algos a );
 
 // Shown by --help: only what a home miner needs. --help-all shows `usage`.
 static char const usage_short[] = "\
-Usage: dgbminergpu ALGO ADDRESS [POOL] [OPTIONS]\n\
+Usage: dgbminer-gpu ALGO ADDRESS [POOL] [OPTIONS]\n\
 \n\
-  dgbminergpu odo dgb1qYOURADDRESS\n\
-  dgbminergpu qubit dgb1qYOURADDRESS.rig1 stratum+ssl://pool.example.com:4433\n\
+  dgbminer-gpu odo dgb1qYOURADDRESS\n\
+  dgbminer-gpu qubit dgb1qYOURADDRESS.rig1 stratum+ssl://pool.example.com:4433\n\
 \n\
   ALGO      odo, qubit, skein, scrypt or sha256d\n\
   ADDRESS   your DigiByte address; add .name to name this rig on the pool\n\
@@ -667,7 +667,7 @@ Common options:\n\
 ";
 
 static char const usage[] = "\
-Usage: dgbminergpu ALGO ADDRESS [POOL] [OPTIONS]\n\
+Usage: dgbminer-gpu ALGO ADDRESS [POOL] [OPTIONS]\n\
 \n\
   ALGO:     sha256d, scrypt, skein, qubit, odo\n\
   ADDRESS:  your DigiByte address, used as the pool username\n\
@@ -713,6 +713,7 @@ All options:\n\
       --api-token=T     allow POST /1/pause, /1/resume and /1/pool with the header\n\
                         Authorization: Bearer T (writes are off without it)\n\
       --paused          start with every GPU paused (resume through the API)\n\
+      --log-file=FILE   also append the log to FILE (no colours, flushed per line)\n\
       --benchmark       offline hashrate test\n\
       --selftest        check every algo's GPU code against the CPU, then exit\n\
       --dry-run         print pool, user and password, then exit\n\
@@ -780,6 +781,7 @@ static struct option const options[] = {
         { "help-all", 0, NULL, 1108 },
         { "api-token", 1, NULL, 1109 },
         { "no-api", 0, NULL, 1111 },
+        { "log-file", 1, NULL, 1112 },
         { "paused", 0, NULL, 1110 },
         { "version", 0, NULL, 'V' },
         { 0, 0, 0, 0 }

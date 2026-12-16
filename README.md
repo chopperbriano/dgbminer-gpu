@@ -1,4 +1,4 @@
-# dgbminergpu for Windows
+# DGBMiner GPU for Windows
 
 A DigiByte miner for **NVIDIA GPUs** (CUDA), Windows x64. GPU kernels for all five
 DigiByte algorithms: **sha256d**, **scrypt**, **skein**, **qubit**, and **odo** (odocrypt).
@@ -11,7 +11,7 @@ toolkit: CUDA 13 dropped GTX 900/10 support. The NVIDIA driver must be R525
 or newer (R575+ recommended). R580 is the last driver branch for GTX 900/10
 and Titan V, so those cards stay on it.
 
-**No miner fee.** dgbminergpu has no developer fee or donation: every share
+**No miner fee.** DGBMiner GPU has no developer fee or donation: every share
 is mined for your address. The only fee is the one your pool keeps (see
 [Default pool](#mining)).
 
@@ -37,7 +37,7 @@ CMake, Ninja, and MSVC are all included with the VS Build Tools C++ workload.
 1. Open this folder in VSCode.
 2. When prompted, select the **Visual Studio Community/BuildTools 2022 Release - amd64** kit.
 3. Press **F7** (or Ctrl+Shift+P → `CMake: Build`).
-4. The binary lands at `build/dgbminergpu.exe`.
+4. The binary lands at `build/dgbminer-gpu.exe`.
 
 ### Build from the command line
 
@@ -48,7 +48,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-The resulting `build/dgbminergpu.exe` is a self-contained ~13 MB executable with every GPU generation included. Networking uses Windows' own Winsock and TLS (Schannel), so there is no libcurl or OpenSSL dependency.
+The resulting `build/dgbminer-gpu.exe` is a self-contained ~13 MB executable with every GPU generation included. Networking uses Windows' own Winsock and TLS (Schannel), so there is no libcurl or OpenSSL dependency.
 
 ---
 
@@ -58,14 +58,15 @@ There is no installer. Copy these into one folder:
 
 | File | Needed |
 |---|---|
-| `dgbminergpu.exe` | yes: the miner (no DLLs, everything is linked in) |
-| `dgbminergpu-gui.exe` | for the desktop app; finds the miner in the same folder |
+| `dgbminer-gpu.exe` | yes: the miner (no DLLs, everything is linked in) |
+| `dgbminer-gpu-gui.exe` | for the desktop app; finds the miner in the same folder |
 | `gpu-bench.ps1` | for benchmarks and the selftest report |
 | `pool-test.ps1` | to check each algo on a real pool (accepted shares) |
-| `dgbminergpu.map` | no: only to read a crash address |
+| `soak.ps1` | long-run test of one rig: restarts, per-minute CSV, report |
+| `dgbminer-gpu.map` | no: only to read a crash address |
 
 - **NVIDIA driver** R525 or newer (R575+ recommended); see
-  [docs/DRIVERS.md](docs/DRIVERS.md). Run `dgbminergpu.exe --selftest` once
+  [docs/DRIVERS.md](docs/DRIVERS.md). Run `dgbminer-gpu.exe --selftest` once
   on the new PC.
 - **Windows Defender** often flags any crypto miner as "potentially unwanted"
   (`PUA:Win32/CoinMiner`) and quarantines it. If the exe disappears, restore
@@ -81,11 +82,13 @@ There is no installer. Copy these into one folder:
 - **First odo start** on a GPU takes a few seconds more: the driver compiles
   that epoch's kernels and the miner times them (`odo kernel ...` in the log).
 
-**Upgrading from 1.x:** the app is now `dgbminergpu-gui.exe` (delete the old
-`dgbminer-gui.exe` and update shortcuts), and a config file named
-`cpuminer-conf.json` must be renamed to `dgbminergpu.json` (the miner reads
+**Upgrading from an earlier build:** the programs are now `dgbminer-gpu.exe`
+and `dgbminer-gpu-gui.exe`. Delete the old `dgbminergpu.exe` and
+`dgbminergpu-gui.exe` (from 1.x: `dgbminer-gui.exe`) and update shortcuts.
+App settings carry over. From 1.x, a config file named `cpuminer-conf.json`
+must be renamed to `dgbminergpu.json` (the miner reads
 `%APPDATA%\dgbminergpu\dgbminergpu.json`, then `dgbminergpu.json` beside
-the exe). App settings carry over.
+the exe).
 
 ## Mining
 
@@ -93,13 +96,27 @@ The miner connects to **stratum pools only**. Solo mining against a local
 DigiByte node (getblocktemplate / getwork) is not supported.
 
 ```powershell
-# dgbminergpu ALGO ADDRESS [POOL] -- all GPUs, each tuned automatically
-.\dgbminergpu.exe odo dgb1qYOURADDRESS                      # default pool (DigiHash)
-.\dgbminergpu.exe odo dgb1qYOURADDRESS pool.example.com:3333
+# dgbminer-gpu ALGO ADDRESS [POOL] -- all GPUs, each tuned automatically
+.\dgbminer-gpu.exe odo dgb1qYOURADDRESS                      # default pool (DigiHash)
+.\dgbminer-gpu.exe odo dgb1qYOURADDRESS pool.example.com:3333
 
 # Name the rig (ADDRESS.name), use only GPUs 0 and 2, TLS pool
-.\dgbminergpu.exe skein dgb1qYOURADDRESS.rig1 stratum+ssl://pool.example.com:4433 -d 0,2
+.\dgbminer-gpu.exe skein dgb1qYOURADDRESS.rig1 stratum+ssl://pool.example.com:4433 -d 0,2
+
+# Also keep the log in a file (appended, flushed every line)
+.\dgbminer-gpu.exe odo dgb1qYOURADDRESS --log-file miner.log
 ```
+
+**Worker name:** an address without `.name` gets this PC's name added
+(`dgb1q....RIG-PC`), so several rigs on one address show up as separate
+workers on the pool. Add `.name` yourself to choose it.
+
+**Sleep:** while it runs, the miner keeps Windows from going to sleep (the
+screen can still turn off). Windows lifts this when the miner exits.
+
+The log's first line and `--version` name the build (`build 1a2b3c4`, the git
+commit; `+` means uncommitted changes), so logs and reports from several
+rigs can be matched to the exact build.
 
 **Default pool:** with no POOL, the miner (and the GUI's pool field) uses
 [DigiHash](https://digihash.digibyte.io/getting_started), on the port with the
@@ -114,7 +131,7 @@ lowest starting difficulty, the one meant for a single rig:
 | odo | `digihash.digibyte.io:3013` | 0.01 | 9.5% |
 
 These fees are DigiHash's pool fees, taken by the pool from its payouts.
-dgbminergpu itself takes no fee, on DigiHash or any other pool. The pool then
+DGBMiner GPU itself takes no fee, on DigiHash or any other pool. The pool then
 adjusts the difficulty. Payouts are automatic from 25 DGB; see
 your stats at `digihash.digibyte.io/workers/YOUR-ADDRESS`. On sha256d a GPU is
 slow against a pool sized for ASICs: at difficulty 25000 an RTX 4090 (about
@@ -128,7 +145,7 @@ the next pool. While it's on a backup it checks the first pool every 2 minutes
 and goes back as soon as that pool answers.
 
 ```powershell
-.\dgbminergpu.exe odo dgb1qYOURADDRESS main.pool.com:3333,backup.pool.com:3333
+.\dgbminer-gpu.exe odo dgb1qYOURADDRESS main.pool.com:3333,backup.pool.com:3333
 ```
 
 `ALGO` is one of `odo`, `qubit`, `skein`, `scrypt`, `sha256d`. `POOL` is
@@ -140,7 +157,7 @@ your pool uses it for options). `--help` lists the common options and
 Check what the miner resolved without connecting:
 
 ```powershell
-.\dgbminergpu.exe odo dgb1qYOURADDRESS pool.example.com:3333 --dry-run
+.\dgbminer-gpu.exe odo dgb1qYOURADDRESS pool.example.com:3333 --dry-run
 ```
 
 Useful options:
@@ -215,11 +232,11 @@ Build it with Rust (`cargo`) installed:
 
 ```powershell
 cd gui
-cargo build --release      # gui\target\release\dgbminergpu-gui.exe
+cargo build --release      # gui\target\release\dgbminer-gpu-gui.exe
 ```
 
-Put `dgbminergpu-gui.exe` next to `dgbminergpu.exe` (in a source tree it
-also finds `build\dgbminergpu.exe` on its own), or set the miner's path in
+Put `dgbminer-gpu-gui.exe` next to `dgbminer-gpu.exe` (in a source tree it
+also finds `build\dgbminer-gpu.exe` on its own), or set the miner's path in
 Settings. Mining with the app is the same as running the miner with those
 options plus `-b 127.0.0.1:PORT --api-token <random>`.
 
@@ -279,10 +296,25 @@ Mines odo, qubit, skein and scrypt for 3 minutes each on the default pool
 left out by default: on DigiHash a GPU finds a sha256d share only every few
 hours.
 
+### Long-run test on one or more rigs
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\soak.ps1 -Address dgb1qYOURADDRESS -Algo odo -Hours 24
+```
+
+Run it on each rig (stop the GUI's miner first). It mines one algo for the
+given hours, restarts the miner if it exits, and writes a folder
+`soak-<PC>-<algo>-<date>\` with `report.md` (shares, reject rate, restarts,
+minutes the pool was down, and per GPU the average hashrate, max temperature
+and power, samples heat-limited or failed), `soak.csv` (every GPU every
+minute, for Excel), `events.log` (exits, restarts, disconnects, GPU failures)
+and `miner.log`. Ctrl+C stops it and still writes the report. The worker
+name is the PC's name unless the address has one.
+
 ### Verify a new build on your GPUs
 
 ```powershell
-.\dgbminergpu.exe --selftest
+.\dgbminer-gpu.exe --selftest
 ```
 
 The test checks the host-side reference code, then runs every kernel on
@@ -297,7 +329,7 @@ Instead of passing everything on the command line, drop the flags into a
 JSON file and point the miner at it with `-c`:
 
 ```powershell
-.\dgbminergpu.exe -c dgbminergpu.json
+.\dgbminer-gpu.exe -c dgbminergpu.json
 ```
 
 Without `-c`, the miner looks for `%APPDATA%\dgbminergpu\dgbminergpu.json`, then
@@ -326,7 +358,7 @@ Set `DGBMINERGPU_DEBUG=1` to have the miner write a diagnostic trace
 to `dgbminergpu_tui.log` in the current directory:
 
 ```powershell
-$env:DGBMINERGPU_DEBUG=1; .\dgbminergpu.exe -a sha256d ...
+$env:DGBMINERGPU_DEBUG=1; .\dgbminer-gpu.exe -a sha256d ...
 ```
 
 This captures TUI init state, header repaints, and every log line routed
@@ -349,8 +381,8 @@ Every candidate nonce from the GPU is re-hashed on the CPU before it is submitte
 To compare old and new kernels on your card, run the same benchmark twice:
 
 ```powershell
-.\dgbminergpu.exe -a qubit --benchmark
-$env:DGB_QUBIT_LEGACY=1; .\dgbminergpu.exe -a qubit --benchmark; Remove-Item Env:DGB_QUBIT_LEGACY
+.\dgbminer-gpu.exe -a qubit --benchmark
+$env:DGB_QUBIT_LEGACY=1; .\dgbminer-gpu.exe -a qubit --benchmark; Remove-Item Env:DGB_QUBIT_LEGACY
 ```
 
 GPU mining economics: sha256d and scrypt are dominated by ASICs, so GPUs earn
@@ -364,7 +396,7 @@ followed by skein and qubit.
 
 ## License and credits
 
-Licensed under **GPL v3** (see LICENSE). dgbminergpu began as a port of
+Licensed under **GPL v3** (see LICENSE). DGBMiner GPU began as a port of
 [Jongjan88/dgbminergpu](https://github.com/Jongjan88/dgbminergpu), itself built on
 cpuminer-opt (JayDDee) and cpuminer (pooler, Lucas Jones). The GPU kernels,
 the multi-GPU and pool code, the GUI and the selftest were written for this

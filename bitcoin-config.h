@@ -303,7 +303,7 @@
 //#define PACKAGE_BUGREPORT ""
 
 /* Define to the full name of this package. */
-#define PACKAGE_NAME "dgbminergpu"
+#define PACKAGE_NAME "dgbminer-gpu"
 
 /* Define to the full name and version of this package. */
 //#define PACKAGE_STRING ""
