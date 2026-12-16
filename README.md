@@ -170,10 +170,13 @@ others keep mining, and the log says "recovered" when it is back.
 ### Dashboard
 
 With `-b 4048` the miner also serves a dashboard at http://127.0.0.1:4048/ :
-total hashrate and its last 10 minutes, shares, and per GPU the hashrate,
-status, temperature, power, hash per watt, fan and clock. With
-`--api-token` set, paste the token into the page to use the pause/resume
-buttons and switch pools. The page is built into the exe (no internet
+total hashrate, shares and reject rate, total power and efficiency, a
+10-minute chart with one line per GPU, a card per GPU (hashrate, status,
+temperature, power, fan, clock; "Heat-limited" when the card is throttling
+on temperature), and the pool with its connection, DigiHash's pool fee and
+a link to the wallet's stats page on DigiHash. With `--api-token` set,
+paste the token under "Switch pool" to use the pause/resume buttons and
+switch pools. The page is built into the exe (no internet
 needed) and talks only to the miner's own API.
 
 ### Desktop app (GUI)
@@ -181,12 +184,18 @@ needed) and talks only to the miner's own API.
 `gui/` is a small Windows app (about 3 MB, uses the WebView2 runtime that
 ships with Windows 10/11) that runs the miner for you:
 
-- Enter wallet, pool and algorithm once in **Settings**; they are saved in
-  `%APPDATA%\org.dgbminergpu.gui\settings.json`.
-- **Start** / **Stop**, and optionally start mining when the app opens.
-- The window is the dashboard above, with pause/resume and pool switching
-  already unlocked (the app makes up an API token for each session).
-- **Log** shows the miner's output.
+- Three tabs: **Dashboard** (the dashboard above), **Settings** and **Log**
+  (the miner's output). The top bar has the algorithm, the miner's state
+  and one **Start** / **Stop** button.
+- Enter your wallet once in **Settings**; the pool is filled in for the
+  algorithm. They are saved in `%APPDATA%\org.dgbminergpu.gui\settings.json`.
+  Optionally start mining when the app opens.
+- **Switching the algorithm in the top bar** saves it, moves a DigiHash pool
+  to that algorithm's port (a pool you typed is kept) and restarts the
+  miner if it was running.
+- Pause/resume and pool switching are already unlocked (the app makes up an
+  API token for each session). "Pool stats for this wallet" opens DigiHash's
+  page in your browser.
 - If the miner stops (crash, driver reset) it is restarted after 5 s, then
   10, 20 ... 60 s while it keeps failing. Closing the app, or the app
   crashing, also stops the miner.

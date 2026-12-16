@@ -620,6 +620,28 @@ fn end_process(_pid: u32) -> Result<(), String> {
     Err("not supported on this platform".into())
 }
 
+// The dashboard's link to the pool's stats page for this wallet. Only that
+// site, and only a plain address in the path, so the page cannot open
+// anything else on this machine.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    const SITE: &str = "https://digihash.digibyte.io/workers/";
+    let rest = url.strip_prefix(SITE).ok_or("only the pool's stats page can be opened")?;
+    if rest.is_empty() || rest.len() > 100 || !rest.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("not a wallet address".into());
+    }
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe").arg(&url).spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("xdg-open").arg(&url).spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
 // The page's fetch("/1/...") lands here. Only the miner's own API on
 // loopback, only GET/POST under /1/; the token is added here so the page
 // never needs it. For a miner started outside the app there is no token:
@@ -708,7 +730,7 @@ fn main() {
             fit_window(app);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, start, stop, log_since, api])
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, start, stop, log_since, api, open_url])
         .build(tauri::generate_context!())
         .expect("error while building the GUI")
         .run(|handle, event| {

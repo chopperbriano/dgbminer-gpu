@@ -2,12 +2,14 @@
 // dgbminergpu app (build.rs injects it). In a plain browser it does nothing.
 //  1. The page's fetch("/1/...") goes through the app, which talks to the
 //     miner on loopback and adds the API token, so the controls just work.
-//  2. Adds a bar with Start/Stop and the Settings and Log panels.
+//  2. Turns the page into the app: an algorithm switcher and one Start/Stop
+//     button in the top bar, and Dashboard / Settings / Log tabs.
 (() => {
 "use strict";
 const T = window.__TAURI__;
 if (!T || !T.core) return;
 const invoke = T.core.invoke;
+window.__dgbApp = true;   // the dashboard leaves the top-bar state to us
 
 const nativeFetch = window.fetch.bind(window);
 window.fetch = async (input, init) => {
@@ -21,33 +23,32 @@ window.fetch = async (input, init) => {
 };
 
 const CSS = `
-.row:has(#token) { display: none; }
-#gui .bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
-#gui .bar .grow { flex: 1 1 240px; min-width: 0; }
-#gui .bar .sub { color: var(--text-secondary); margin-left: 6px; overflow-wrap: anywhere; }
-#gui .bar .status { white-space: normal; }
-#gui button.start { font-weight: 600; }
-#gui button[aria-pressed="true"] { border-color: var(--series-1); }
-#gui .panel { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--grid); }
-#gui .form { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 14px;
-             align-items: center; max-width: 780px; }
-#gui .form > label { color: var(--text-secondary); }
-#gui .hint { grid-column: 2; margin-top: -4px; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
-#gui .hint.err { color: var(--critical); }
-#gui select { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--axis);
-              background: var(--surface-1); color: var(--text-primary); justify-self: start; }
-#gui input[type=number] { justify-self: start; width: 110px; }
-#gui .checks { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px 20px; }
-#gui .checks label { display: inline-flex; gap: 6px; align-items: center; }
-#gui .actions { grid-column: 2; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-#gui .err { color: var(--critical); } #gui .ok { color: var(--good-text); }
-#gui pre.log { margin: 0; height: 340px; overflow: auto; background: var(--page); border: 1px solid var(--grid);
-               border-radius: 6px; padding: 8px 10px; font: 12px/1.45 ui-monospace, Consolas, monospace;
-               white-space: pre-wrap; overflow-wrap: anywhere; }
-#gui [hidden] { display: none !important; }
+#tokenRow, #poolSwitch { display: none !important; }
+#algoSel { font-weight: 600; border-radius: 999px; padding: 3px 10px; }
+.view-pad { max-width: 860px; }
+.banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.banner .grow { flex: 1 1 240px; }
+.form { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 14px; align-items: center; }
+.form > label { color: var(--text-secondary); }
+.form h3 { grid-column: 1 / -1; font-size: 13px; font-weight: 600; margin: 14px 0 0; padding-top: 12px;
+           border-top: 1px solid var(--grid); }
+.form h3:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.hint { grid-column: 2; margin-top: -4px; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.hint.err { color: var(--critical); }
+.form select { justify-self: start; }
+.form input[type=number] { justify-self: start; width: 110px; }
+.checks { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px 20px; }
+.checks label { display: inline-flex; gap: 6px; align-items: center; }
+.actions { grid-column: 2; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.form details { grid-column: 1 / -1; }
+.form details > .form { margin-top: 10px; }
+#logCard { display: flex; flex-direction: column; height: calc(100vh - 150px); min-height: 240px; margin-bottom: 0; }
+pre.log { margin: 0; flex: 1; overflow: auto; background: var(--page); border: 1px solid var(--grid);
+          border-radius: 6px; padding: 8px 10px; font: 12px/1.45 ui-monospace, Consolas, monospace;
+          white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 600px) {
-  #gui .form { grid-template-columns: 1fr; }
-  #gui .hint, #gui .checks, #gui .actions { grid-column: 1; }
+  .form { grid-template-columns: 1fr; }
+  .hint, .checks, .actions { grid-column: 1; }
 }`;
 
 function el(tag, props, ...kids) {
@@ -70,82 +71,113 @@ function fmtUp(s) {
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m` : `${s}s`;
 }
 
-// Settings form: [key, label, hint, kind]
+// Settings form: [key, label, hint, kind, group]
 const FIELDS = [
-  ["algo", "Algorithm", null, "select"],
-  ["address", "Wallet", "Your DigiByte address. Add .name to name this rig, e.g. dgb1q….rig1", "text"],
-  ["pools", "Pool", "Filled in with the DigiHash pool (digihash.digibyte.io) for the chosen algorithm. DigiHash keeps a 10% pool fee (odo 9.5%); this miner takes no fee. Or your own host:port or stratum+ssl://host:port; backups after commas.", "text"],
-  ["password", "Pool password", "Usually leave empty (sends x).", "text"],
-  ["devices", "GPUs", "Empty = all GPUs. Or device numbers, e.g. 0,2", "text"],
-  ["intensity", "Intensity", "Empty = auto (recommended). Or N, or one N per GPU.", "text"],
-  ["api_port", "API port", "Local port for the dashboard; change it to run two miners.", "number"],
-  ["extra_args", "Extra options", "Passed to the miner as is, e.g. --testnet", "text"],
-  ["miner_path", "Miner program", null, "text"],
+  ["algo", "Algorithm", null, "select", "Mining"],
+  ["address", "Wallet", "Your DigiByte address. Add .name to name this rig, e.g. dgb1q….rig1", "text", "Mining"],
+  ["pools", "Pool", "Filled in with the DigiHash pool (digihash.digibyte.io) for the chosen algorithm. DigiHash keeps a 10% pool fee (odo 9.5%); this miner takes no fee. Or your own host:port or stratum+ssl://host:port; backups after commas.", "text", "Mining"],
+  ["password", "Pool password", "Usually leave empty (sends x).", "text", "Mining"],
+  ["devices", "GPUs", "Empty = all GPUs. Or device numbers, e.g. 0,2", "text", "GPUs"],
+  ["intensity", "Intensity", "Empty = auto (recommended). Or N, or one N per GPU.", "text", "GPUs"],
+  ["api_port", "API port", "Local port for the dashboard; change it to run two miners.", "number", "Advanced"],
+  ["extra_args", "Extra options", "Passed to the miner as is, e.g. --testnet", "text", "Advanced"],
+  ["miner_path", "Miner program", null, "text", "Advanced"],
 ];
 
-let state = null, form = {}, logSeq = 0, lastRunning = false, minerHint = null;
+let state = null, form = {}, logSeq = 0, lastRunning = false, minerHint = null, view = "dash", busy = false;
 const $g = {};
+const byId = id => document.getElementById(id);
 
 function build() {
   document.head.append(el("style", { text: CSS }));
-  const wrap = document.querySelector(".wrap");
-  if (!wrap) return false;
+  const main = byId("main"), tabs = byId("tabs");
+  if (!main || !tabs || !byId("view-dash")) return false;
 
-  $g.status = el("div", { class: "grow", role: "status" });
-  $g.start = el("button", { class: "start", type: "button", text: "Start", onclick: () => run("start") });
-  $g.stop = el("button", { type: "button", text: "Stop", onclick: () => run("stop") });
-  $g.setBtn = el("button", { type: "button", text: "Settings", "aria-pressed": "false", "aria-controls": "guiSettings",
-                             onclick: () => toggle("settings") });
-  $g.logBtn = el("button", { type: "button", text: "Log", "aria-pressed": "false", "aria-controls": "guiLog",
-                             onclick: () => toggle("log") });
+  // top bar: algorithm switcher (the pill stays for a miner started elsewhere), one main button
+  $g.algo = el("select", { id: "algoSel", "aria-label": "Algorithm", onchange: e => switchAlgo(e.target.value) });
+  byId("algoSlot").append($g.algo);
+  $g.main = el("button", { type: "button", class: "primary", text: "Start", onclick: mainAction });
+  byId("actions").append($g.main);
 
-  const grid = el("form", { class: "form", autocomplete: "off", onsubmit: e => { e.preventDefault(); save(true); } });
-  for (const [key, label, hint, kind] of FIELDS) {
-    const id = "gui_" + key;
-    let input;
-    if (kind === "select") input = el("select", { id });
-    else input = el("input", { id, type: kind, spellcheck: "false",
-                               ...(kind === "number" ? { min: "1024", max: "65535" } : {}) });
-    form[key] = input;
-    grid.append(el("label", { for: id, text: label }), input);
-    if (key === "miner_path") { minerHint = el("div", { class: "hint" }); grid.append(minerHint); }
-    else if (hint) grid.append(el("div", { class: "hint", text: hint }));
+  // tabs
+  for (const [v, label] of [["dash", "Dashboard"], ["settings", "Settings"], ["log", "Log"]]) {
+    $g["tab_" + v] = el("button", { type: "button", role: "tab", text: label, "aria-selected": "false",
+                                     "aria-controls": "view-" + v, onclick: () => show(v) });
+    tabs.append($g["tab_" + v]);
   }
-  form.autostart = el("input", { type: "checkbox", id: "gui_autostart" });
-  form.restart = el("input", { type: "checkbox", id: "gui_restart" });
-  grid.append(el("span"), el("div", { class: "checks" },
-    el("label", {}, form.autostart, "Start mining when the app opens"),
-    el("label", {}, form.restart, "Restart the miner if it stops")));
-  $g.saveRun = el("button", { type: "submit", class: "start", text: "Save and start" });
+  tabs.hidden = false;
+
+  // dashboard: a banner when nothing is mining
+  $g.banner = el("section", { class: "card banner", hidden: true });
+  byId("view-dash").prepend($g.banner);
+  byId("poolActions").append(el("button", { type: "button", text: "Change pool", onclick: () => show("settings") }));
+
+  // settings view
+  const grid = el("form", { class: "form", autocomplete: "off", onsubmit: e => { e.preventDefault(); save(true); } });
+  let group = null, adv = null;
+  for (const [key, label, hint, kind, g] of FIELDS) {
+    if (g !== group) {
+      group = g;
+      if (g === "Advanced") {
+        adv = el("div", { class: "form" });
+        grid.append(el("details", {}, el("summary", { text: "Advanced" }), adv));
+      } else grid.append(el("h3", { text: g }));
+    }
+    const box = adv || grid;
+    const id = "gui_" + key;
+    const input = kind === "select" ? el("select", { id })
+      : el("input", { id, type: kind, spellcheck: "false", ...(kind === "number" ? { min: "1024", max: "65535" } : {}) });
+    form[key] = input;
+    box.append(el("label", { for: id, text: label }), input);
+    if (key === "miner_path") { minerHint = el("div", { class: "hint" }); box.append(minerHint); }
+    else if (hint) box.append(el("div", { class: "hint", text: hint }));
+    if (key === "intensity") {
+      // app options sit with the GPU group, before Advanced
+      form.autostart = el("input", { type: "checkbox", id: "gui_autostart" });
+      form.restart = el("input", { type: "checkbox", id: "gui_restart" });
+      grid.append(el("h3", { text: "App" }), el("span"), el("div", { class: "checks" },
+        el("label", {}, form.autostart, "Start mining when the app opens"),
+        el("label", {}, form.restart, "Restart the miner if it stops")));
+    }
+  }
+  $g.saveRun = el("button", { type: "submit", class: "primary", text: "Save and start" });
   $g.formMsg = el("span", { role: "status" });
-  grid.append(el("span"), el("div", { class: "actions" },
-    $g.saveRun, el("button", { type: "button", text: "Save", onclick: () => save(false) }), $g.formMsg));
   $g.file = el("div", { class: "hint" });
-  grid.append($g.file);
-  $g.settings = el("div", { class: "panel", id: "guiSettings", hidden: true }, el("h2", { text: "Settings" }), grid);
+  grid.append(el("span"), el("div", { class: "actions" },
+    $g.saveRun, el("button", { type: "button", text: "Save", onclick: () => save(false) }), $g.formMsg), $g.file);
+  $g.settings = el("div", { id: "view-settings", role: "tabpanel", hidden: true },
+    el("section", { class: "card view-pad" }, grid));
 
+  // log view
   $g.log = el("pre", { class: "log", tabindex: "0", "aria-label": "Miner log" });
-  $g.logPanel = el("div", { class: "panel", id: "guiLog", hidden: true },
-    el("div", { class: "bar" }, el("h2", { class: "grow", text: "Log", style: "margin:0" }),
-      el("button", { type: "button", text: "Copy", onclick: () => navigator.clipboard.writeText($g.log.textContent) }),
-      el("button", { type: "button", text: "Clear", onclick: () => { $g.log.textContent = ""; } })),
-    el("div", { style: "height:10px" }), $g.log);
+  $g.logView = el("div", { id: "view-log", role: "tabpanel", hidden: true },
+    el("section", { class: "card", id: "logCard" },
+      el("div", { class: "cardhead" }, el("h2", { text: "Miner log" }),
+        el("span", {},
+          el("button", { type: "button", text: "Copy", onclick: () => navigator.clipboard.writeText($g.log.textContent) }), " ",
+          el("button", { type: "button", text: "Clear", onclick: () => { $g.log.textContent = ""; } }))),
+      $g.log));
+  main.append($g.settings, $g.logView);
 
-  const card = el("section", { class: "card", id: "gui", "aria-label": "Miner control" },
-    el("div", { class: "bar" }, $g.status, $g.start, $g.stop, $g.setBtn, $g.logBtn), $g.settings, $g.logPanel);
-  const header = wrap.querySelector("header");
-  if (header) header.after(card); else wrap.prepend(card);
+  // links to the pool site open in the browser, not in this window
+  document.addEventListener("click", e => {
+    const a = e.target.closest && e.target.closest("a.ext");
+    if (!a) return;
+    e.preventDefault();
+    invoke("open_url", { url: a.href }).catch(() => {});
+  });
   return true;
 }
 
-function toggle(which, force) {
-  const panel = which === "settings" ? $g.settings : $g.logPanel;
-  const btn = which === "settings" ? $g.setBtn : $g.logBtn;
-  const show = force ?? panel.hidden;
-  panel.hidden = !show;
-  btn.setAttribute("aria-pressed", String(show));
-  if (show && which === "settings") fillForm();
-  if (show && which === "log") { logSeq = 0; $g.log.textContent = ""; pollLog(); }
+function show(v) {
+  view = v;
+  byId("view-dash").hidden = v !== "dash";
+  $g.settings.hidden = v !== "settings";
+  $g.logView.hidden = v !== "log";
+  for (const t of ["dash", "settings", "log"]) $g["tab_" + t].setAttribute("aria-selected", String(t === v));
+  if (v === "settings") fillForm();
+  if (v === "log") { logSeq = 0; $g.log.textContent = ""; pollLog(); }
+  if (v === "dash") window.dispatchEvent(new Event("resize"));   // the chart sizes itself to the visible width
 }
 
 function fillForm() {
@@ -160,13 +192,14 @@ function fillForm() {
   $g.formMsg.textContent = "";
 }
 
-// Picking another algorithm moves a default (DigiHash) pool to that
-// algorithm's port; a pool the user typed is left alone.
-function onAlgoChange() {
+// A default (DigiHash) pool follows the algorithm to its port; a pool the
+// user typed is left alone.
+function poolFor(algo, cur) {
   const defs = Object.fromEntries((state && state.default_pools) || []);
-  const cur = form.pools.value.trim();
-  if (!cur || Object.values(defs).includes(cur)) form.pools.value = defs[form.algo.value] || cur;
+  cur = (cur || "").trim();
+  return !cur || Object.values(defs).includes(cur) ? defs[algo] || cur : cur;
 }
+function onAlgoChange() { form.pools.value = poolFor(form.algo.value, form.pools.value); }
 
 function readForm() {
   const s = {};
@@ -177,26 +210,55 @@ function readForm() {
 }
 
 function formMsg(text, ok) { $g.formMsg.textContent = text; $g.formMsg.className = ok ? "ok" : "err"; }
+function live(st) { return st === "running" || st === "waiting"; }
+
+async function restartWith(settings) {
+  await invoke("save_settings", { settings });
+  if (live(state.status.state)) await invoke("stop");
+  await invoke("start");
+}
 
 async function save(andRun) {
   try {
-    await invoke("save_settings", { settings: readForm() });
     if (andRun) {
-      if (state && state.status.state !== "stopped") await invoke("stop");
-      await invoke("start");
+      await restartWith(readForm());
       formMsg("Saved. Miner started.", true);
-      toggle("settings", false);
+      show("dash");
     } else {
-      formMsg(state && state.status.state === "running" ? "Saved. Restart the miner to use it." : "Saved.", true);
+      await invoke("save_settings", { settings: readForm() });
+      formMsg(state && live(state.status.state) ? "Saved. Restart the miner to use it." : "Saved.", true);
     }
   } catch (e) { formMsg(String(e), false); }
   poll();
 }
 
-async function run(cmd) {
-  try { await invoke(cmd); } catch (e) {
+// Top-bar algorithm switch: save, move a default pool along, restart if mining.
+async function switchAlgo(algo) {
+  if (!state || busy) return;
+  busy = true;
+  const s = { ...state.settings, algo, pools: poolFor(algo, state.settings.pools) };
+  try {
+    if (live(state.status.state)) await restartWith(s);
+    else await invoke("save_settings", { settings: s });
+  } catch (e) {
+    show("settings");
+    formMsg(String(e), false);
+  }
+  busy = false;
+  poll();
+}
+
+async function mainAction() {
+  const st = state && state.status.state;
+  try {
+    if (st === "stopped") {
+      const s = state.settings;
+      if (!s.address || !s.pools) { show("settings"); formMsg("Enter your wallet address first.", false); return; }
+      await invoke("start");
+    } else await invoke("stop");
+  } catch (e) {
     // most start failures are a missing setting
-    toggle("settings", true);
+    show("settings");
     formMsg(String(e), false);
   }
   poll();
@@ -207,12 +269,12 @@ function renderStatus() {
   const parts = [];
   let badge;
   if (st.state === "running") {
-    badge = dot("good", "✓", "Miner running");
+    badge = dot("good", "✓", "Mining");
     parts.push("up " + fmtUp(st.uptime));
     if (st.restarts) parts.push(`restarted ${st.restarts}×`);
   } else if (st.state === "attached") {
     // a miner started from a command prompt: shown read-only, Stop ends it
-    badge = dot("good", "✓", "Miner running (started outside the app)");
+    badge = dot("good", "✓", "Mining (started outside the app)");
     parts.push(`pid ${st.pid ?? "?"}`);
     parts.push("pause and pool changes need a miner started here");
   } else if (st.state === "waiting") {
@@ -226,10 +288,35 @@ function renderStatus() {
     badge = dot("warning", "‖", "Stopped");
     if (st.last_exit) parts.push("last run: " + st.last_exit);
   }
-  $g.status.replaceChildren(badge, el("span", { class: "sub", text: parts.join(" · ") }));
-  $g.start.disabled = st.state !== "stopped";
-  $g.stop.disabled = st.state === "stopped";
-  $g.saveRun.textContent = st.state === "stopped" ? "Save and start" : "Save and restart";
+  byId("state").replaceChildren(badge, el("span", { class: "sub", text: parts.join(" · ") }));
+
+  const stopped = st.state === "stopped";
+  $g.main.textContent = stopped ? "Start" : "Stop";
+  $g.main.className = stopped ? "primary" : "";
+  $g.saveRun.textContent = stopped ? "Save and start" : "Save and restart";
+
+  // algorithm: a switcher for our own miner, the plain pill for one started elsewhere
+  const attached = st.state === "attached";
+  if ($g.algo.options.length !== state.algos.length)
+    $g.algo.replaceChildren(...state.algos.map(a => el("option", { value: a, text: a })));
+  if (document.activeElement !== $g.algo && !busy) $g.algo.value = state.settings.algo;
+  $g.algo.hidden = attached;
+  byId("algo").hidden = !attached;
+  $g.algo.disabled = busy;
+
+  // dashboard banner when nothing is mining
+  if (stopped) {
+    const s = state.settings;
+    const need = !s.address;
+    $g.banner.replaceChildren(
+      el("div", { class: "grow" }, el("strong", { text: need ? "Set up your wallet to start mining" : "Mining is stopped" }),
+        el("div", { class: "muted", text: need ? "Enter your DigiByte address in Settings; the pool is filled in for you."
+                                               : `${s.algo} on ${s.pools.split(",")[0]}` })),
+      need ? el("button", { type: "button", class: "primary", text: "Open settings", onclick: () => show("settings") })
+           : el("button", { type: "button", class: "primary", text: "Start mining", onclick: mainAction }));
+    $g.banner.hidden = false;
+  } else $g.banner.hidden = true;
+
   const m = st.miner;
   if (minerHint) {
     if (m.Ok) { minerHint.textContent = "Empty = use " + m.Ok; minerHint.className = "hint"; }
@@ -248,7 +335,7 @@ async function poll() {
 }
 
 async function pollLog() {
-  if ($g.logPanel.hidden) return;
+  if (view !== "log") return;
   try {
     const r = await invoke("log_since", { seq: logSeq });
     logSeq = r.next;
@@ -265,9 +352,10 @@ async function pollLog() {
 
 document.addEventListener("DOMContentLoaded", async () => {
   if (!build()) return;
+  show("dash");
   await poll();
   const s = state && state.settings;
-  if (s && (!s.address || !s.pools)) toggle("settings", true);
+  if (s && (!s.address || !s.pools)) show("settings");
   setInterval(poll, 1000);
   setInterval(pollLog, 1000);
 });

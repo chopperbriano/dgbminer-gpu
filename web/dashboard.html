@@ -7,142 +7,222 @@
 <style>
 .viz-root {
   color-scheme: light;
-  --page: #f9f9f9; --surface-1: #ffffff;
+  --page: #f4f5f7; --surface-1: #ffffff; --bar: #ffffff;
   --text-primary: #191919; --text-secondary: #666666;
   --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
-  --series-1: #257de0;
-  --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d; --good-text: #006c10;
+  --accent: #1f6fd1;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+  --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+  --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d; --good-text: #006c10; --warn-text: #8a5a00;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) .viz-root {
     color-scheme: dark;
-    --page: #0b0b0b; --surface-1: #191919;
+    --page: #0b0b0b; --surface-1: #191919; --bar: #141414;
     --text-primary: #efefef; --text-secondary: #9c9c9c;
     --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
-    --series-1: #338ced; --good-text: #53c556;
+    --accent: #338ced;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+    --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+    --good-text: #53c556; --warn-text: #fbb315;
   }
 }
 :root[data-theme="dark"] .viz-root {
   color-scheme: dark;
-  --page: #0b0b0b; --surface-1: #191919;
+  --page: #0b0b0b; --surface-1: #191919; --bar: #141414;
   --text-primary: #efefef; --text-secondary: #9c9c9c;
   --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
-  --series-1: #338ced; --good-text: #53c556;
+  --accent: #338ced;
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+  --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+  --good-text: #53c556; --warn-text: #fbb315;
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
 .viz-root {
   min-height: 100vh; background: var(--page); color: var(--text-primary);
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-  padding: 20px;
 }
-.wrap { max-width: 1200px; margin: 0 auto; }
-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; margin-bottom: 16px; }
-h1 { font-size: 18px; font-weight: 600; margin: 0; }
-h2 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
 .muted { color: var(--text-secondary); }
+h2 { font-size: 14px; font-weight: 600; margin: 0; }
+
+/* top bar: brand, algorithm, state, the one main action */
+.topbar { position: sticky; top: 0; z-index: 5; background: var(--bar); border-bottom: 1px solid var(--border); }
+.topbar .in { max-width: 1240px; margin: 0 auto; padding: 10px 20px 0; }
+.bar1 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-bottom: 10px; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 16px; white-space: nowrap; }
+.brand svg { width: 26px; height: 26px; flex: none; }
+.brand .ver { font-weight: 400; font-size: 12px; color: var(--text-secondary); }
+.pill { display: inline-block; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--axis);
+        font-weight: 600; text-transform: lowercase; }
+#state { flex: 1 1 260px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+#state .sub { color: var(--text-secondary); overflow-wrap: anywhere; }
+#actions { display: flex; gap: 8px; margin-left: auto; }
+.tabs { display: flex; gap: 4px; }
+.tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none;
+               padding: 8px 12px; color: var(--text-secondary); }
+.tabs button[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--accent); font-weight: 600; }
+.tabs button:hover:not(:disabled) { color: var(--text-primary); border-color: transparent; }
+.tabs button[aria-selected="true"]:hover:not(:disabled) { border-bottom-color: var(--accent); }
+
+.wrap { max-width: 1240px; margin: 0 auto; padding: 16px 20px 24px; }
 .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-.top { display: grid; grid-template-columns: minmax(220px, 1fr) 2fr; gap: 16px; }
-.top > * { min-width: 0; }
-.top { margin-bottom: 16px; } .top > .card { margin-bottom: 0; }
-@media (max-width: 760px) { .top { grid-template-columns: 1fr; } }
-.hero-label { color: var(--text-secondary); }
-.hero { font-size: 52px; font-weight: 600; line-height: 1.1; margin: 4px 0 12px; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 12px; }
+.cardhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+
+/* summary row */
+.kpis { display: grid; grid-template-columns: minmax(200px, auto) 1fr; gap: 12px 28px; align-items: center; }
+@media (max-width: 700px) { .kpis { grid-template-columns: 1fr; } }
+.hero { font-size: 44px; font-weight: 600; line-height: 1.05; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 12px 16px; }
 .tile .label { color: var(--text-secondary); font-size: 12px; }
-.tile .value { font-size: 18px; font-weight: 600; }
+.tile .value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tile .value small { font-size: 12px; font-weight: 400; color: var(--text-secondary); }
+
+/* status badge: icon + label, never colour alone */
 .status { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .dot { width: 16px; height: 16px; border-radius: 50%; display: inline-grid; place-items: center;
        font-size: 11px; font-weight: 700; color: #fff; flex: none; }
 .dot.good { background: var(--good); } .dot.warning { background: var(--warning); color: #0b0b0b; }
 .dot.critical { background: var(--critical); }
+
+/* chart */
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-secondary); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 14px; height: 3px; border-radius: 2px; display: inline-block; flex: none; }
 #chart { position: relative; }
 #chart svg { display: block; width: 100%; height: 220px; }
 #tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
        border-radius: 6px; padding: 6px 8px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15);
        display: none; white-space: nowrap; }
 #tip strong { display: block; font-size: 14px; }
+#tip .r { display: flex; align-items: center; gap: 6px; }
+#tip .r b { margin-left: auto; padding-left: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* GPU cards */
+.gpus { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.gpus .card { margin: 0; }
+.gpu.off { opacity: .7; }
+.ghead { display: flex; align-items: center; gap: 8px; }
+.ghead .gname { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grow2 { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin: 8px 0 10px; }
+.grate { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.reads { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 0 0 8px; }
+.reads div { min-width: 0; }
+.reads dt { color: var(--text-secondary); font-size: 12px; }
+.reads dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.reads dd.warn { color: var(--warn-text); }
+.gdetail { font-size: 12px; color: var(--text-secondary); }
+
+/* pool */
+.poolmain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
+.poolmain .url { font-weight: 600; overflow-wrap: anywhere; }
+.poolsub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-top: 6px; color: var(--text-secondary); }
+.poolsub .user { overflow-wrap: anywhere; }
+a { color: var(--accent); }
+ul.pools { list-style: none; padding: 0; margin: 10px 0 0; }
+ul.pools li { display: flex; gap: 10px; align-items: center; padding: 5px 0; border-top: 1px solid var(--grid); }
+ul.pools li span.url { flex: 1; overflow-wrap: anywhere; }
+
 table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
 th { color: var(--text-secondary); font-weight: 500; font-size: 12px; }
 td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
 .scroll { overflow-x: auto; }
 button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--axis);
          background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
-button:hover:not(:disabled) { border-color: var(--series-1); }
+button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: .45; cursor: default; }
-input { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--axis);
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.primary:hover:not(:disabled) { filter: brightness(1.1); }
+input, select { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--axis);
         background: var(--surface-1); color: var(--text-primary); min-width: 0; }
-.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
 .row input { flex: 1 1 180px; }
-#msg { min-height: 1.4em; }
-#msg.err { color: var(--critical); }
-#msg.ok { color: var(--good-text); }
-details summary { cursor: pointer; color: var(--text-secondary); margin-top: 8px; }
-ul.pools { list-style: none; padding: 0; margin: 0 0 12px; }
-ul.pools li { display: flex; gap: 10px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--grid); }
-ul.pools li span.url { flex: 1; overflow-wrap: anywhere; }
+#msg { margin-top: 8px; }
+#msg:empty { display: none; }
+#msg.err, .err { color: var(--critical); }
+#msg.ok, .ok { color: var(--good-text); }
+details summary { cursor: pointer; color: var(--text-secondary); margin-top: 10px; }
+[hidden] { display: none !important; }
 </style>
 </head>
 <body>
-<div class="viz-root"><div class="wrap">
-  <header>
-    <h1>dgbminergpu</h1>
-    <span class="muted" id="hdr">connecting…</span>
-  </header>
-
-  <div class="top">
-    <section class="card" aria-label="Totals">
-      <div class="hero-label">Total hashrate</div>
-      <div class="hero" id="hero">–</div>
-      <div class="tiles">
-        <div class="tile"><div class="label">Accepted</div><div class="value" id="acc">–</div></div>
-        <div class="tile"><div class="label">Rejected</div><div class="value" id="rej">–</div></div>
-        <div class="tile"><div class="label">Blocks</div><div class="value" id="blk">–</div></div>
-        <div class="tile"><div class="label">Pool difficulty</div><div class="value" id="diff">–</div></div>
-        <div class="tile"><div class="label">Uptime</div><div class="value" id="up">–</div></div>
-      </div>
-    </section>
-    <section class="card" aria-label="Hashrate history">
-      <h2>Hashrate, last 10 minutes</h2>
-      <div id="chart"><svg id="svg" role="img" aria-label="Total hashrate over the last 10 minutes"></svg><div id="tip"></div></div>
-      <details><summary>Show as table</summary><div class="scroll"><table id="histtab"><thead><tr><th>Time</th><th class="n">Hashrate</th></tr></thead><tbody></tbody></table></div></details>
-    </section>
-  </div>
-
-  <section class="card" aria-label="GPUs">
-    <div class="row" style="justify-content:space-between">
-      <h2 style="margin:0">GPUs</h2>
-      <span><button id="pauseAll" data-w>Pause all</button> <button id="resumeAll" data-w>Resume all</button></span>
+<div class="viz-root">
+<header class="topbar"><div class="in">
+  <div class="bar1">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#1f6fd1"/>
+        <rect x="6" y="10" width="20" height="11" rx="2" fill="#fff"/><circle cx="12" cy="15.5" r="3" fill="#1f6fd1"/>
+        <rect x="17" y="13" width="6" height="1.8" rx=".9" fill="#1f6fd1"/><rect x="17" y="16.4" width="6" height="1.8" rx=".9" fill="#1f6fd1"/>
+        <rect x="8" y="21" width="2" height="3" fill="#fff"/><rect x="12" y="21" width="2" height="3" fill="#fff"/></svg>
+      <span>dgbminergpu</span><span class="ver" id="ver"></span>
     </div>
-    <div class="scroll"><table>
-      <thead><tr><th>#</th><th>Card</th><th>Status</th><th class="n">Hashrate</th><th class="n">Temp</th>
-        <th class="n">Power</th><th class="n">Per watt</th><th class="n">Fan</th><th class="n">Clock</th><th class="n">Load</th><th>Limited by</th><th class="n">Batch</th><th></th></tr></thead>
-      <tbody id="gpus"><tr><td colspan="13" class="muted">Waiting for the miner…</td></tr></tbody>
-    </table></div>
+    <div id="algoSlot"><span class="pill" id="algo" title="Algorithm">–</span></div>
+    <div id="state" role="status"><span class="muted">connecting…</span></div>
+    <div id="actions"></div>
+  </div>
+  <nav class="tabs" id="tabs" role="tablist" hidden></nav>
+</div></header>
+
+<main class="wrap" id="main">
+<div id="view-dash">
+  <section class="card kpis" aria-label="Totals">
+    <div>
+      <div class="hero" id="hero">–</div>
+      <div class="muted" id="heroSub">total hashrate</div>
+    </div>
+    <div class="tiles">
+      <div class="tile"><div class="label">Accepted</div><div class="value" id="acc">–</div></div>
+      <div class="tile"><div class="label">Rejected</div><div class="value" id="rej">–</div></div>
+      <div class="tile"><div class="label">Power</div><div class="value" id="pwr">–</div></div>
+      <div class="tile"><div class="label">Efficiency</div><div class="value" id="eff">–</div></div>
+      <div class="tile"><div class="label">Pool difficulty</div><div class="value" id="diff">–</div></div>
+      <div class="tile"><div class="label">Uptime</div><div class="value" id="up">–</div></div>
+      <div class="tile" id="blkTile" hidden><div class="label">Blocks</div><div class="value" id="blk">–</div></div>
+    </div>
   </section>
+
+  <section class="card" aria-label="Hashrate history">
+    <div class="cardhead"><h2>Hashrate, last 10 minutes</h2><div class="legend" id="legend"></div></div>
+    <div id="chart"><svg id="svg" role="img" aria-label="Hashrate over the last 10 minutes"></svg><div id="tip"></div></div>
+    <details><summary>Show as table</summary><div class="scroll"><table id="histtab"><thead></thead><tbody></tbody></table></div></details>
+  </section>
+
+  <div class="cardhead">
+    <h2 id="gpuTitle">GPUs</h2>
+    <span><button id="pauseAll" data-w>Pause all</button> <button id="resumeAll" data-w>Resume all</button></span>
+  </div>
+  <div class="gpus" id="gpus"><div class="card muted">Waiting for the miner…</div></div>
 
   <section class="card" aria-label="Pool">
-    <h2>Pool</h2>
+    <div class="cardhead"><h2>Pool</h2><span id="poolActions"></span></div>
+    <div class="poolmain"><span class="url" id="poolUrl">–</span><span id="poolState"></span><span class="muted" id="poolFee"></span></div>
+    <div class="poolsub"><span class="user" id="poolUser"></span><a id="poolStats" class="ext" target="_blank" rel="noopener" hidden>Pool stats for this wallet ↗</a></div>
     <ul class="pools" id="pools"></ul>
-    <form id="poolForm" class="row" autocomplete="off">
-      <input id="pUrl" placeholder="pool host:port" aria-label="Pool URL">
-      <input id="pUser" placeholder="wallet.worker" aria-label="User">
-      <input id="pPass" placeholder="pass (optional)" aria-label="Password" style="flex:0 1 140px">
-      <button type="submit" data-w>Switch</button>
-    </form>
-    <div class="row">
-      <input id="token" type="password" placeholder="API token (from --api-token)" aria-label="API token" style="flex:0 1 260px">
-      <span class="muted" id="tokenHint"></span>
-    </div>
+    <details id="poolSwitch"><summary>Switch pool</summary>
+      <form id="poolForm" class="row" autocomplete="off">
+        <input id="pUrl" placeholder="pool host:port" aria-label="Pool URL">
+        <input id="pUser" placeholder="wallet.worker" aria-label="User">
+        <input id="pPass" placeholder="pass (optional)" aria-label="Password" style="flex:0 1 140px">
+        <button type="submit" data-w>Switch</button>
+      </form>
+      <div class="row" id="tokenRow">
+        <input id="token" type="password" placeholder="API token (from --api-token)" aria-label="API token" style="flex:0 1 260px">
+        <span class="muted" id="tokenHint"></span>
+      </div>
+    </details>
     <div id="msg" role="status"></div>
   </section>
-</div></div>
+</div>
+</main>
+</div>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
 const HIST = 300;            // samples kept (10 min at 2 s)
-const hist = [];             // [time ms, H/s]
+const hist = [];             // [time ms, total H/s, [per GPU H/s or null]]
+const MAXLINES = 8;          // one line per GPU up to the 8 categorical hues, else the total only
+const APP = !!window.__dgbApp;   // set by the desktop app's gui.js
 let cfg = null, writes = false;
 
 function fmtHash(h) {
@@ -163,7 +243,14 @@ function status(kind, icon, label) {
   s.append(el("span", icon, "dot " + kind), el("span", label));
   return s;
 }
+function swatch(i) { const s = el("span", null, "sw"); s.style.background = "var(--s" + (i % 8 + 1) + ")"; return s; }
 function msg(text, ok) { const m = $("msg"); m.textContent = text; m.className = ok ? "ok" : "err"; }
+function shortName(n) { return n.replace(/^NVIDIA\s+/i, "").replace(/^GeForce\s+/i, ""); }
+// DigiHash's own pool fee; another pool's fee is not known here.
+function poolFee(url, algo) {
+  if (!/digihash\.digibyte\.io/i.test(url || "")) return null;
+  return algo === "odo" ? "9.5%" : "10%";
+}
 
 // --- writes (pause/resume/pool) need the bearer token ---
 $("token").value = localStorage.getItem("dgbToken") || "";
@@ -194,7 +281,7 @@ $("poolForm").onsubmit = async ev => {
 };
 async function usePool(i) { if (await post("/1/pool", { index: i })) { msg("Switching pool…", true); setTimeout(refreshConfig, 2000); } }
 
-// --- hashrate chart: one series, crosshair + tooltip ---
+// --- hashrate chart: one line per GPU (total in the tooltip), crosshair + tooltip ---
 const NS = "http://www.w3.org/2000/svg";
 function svgEl(tag, attrs) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; }
 function niceMax(v) {
@@ -202,13 +289,20 @@ function niceMax(v) {
   const p = Math.pow(10, Math.floor(Math.log10(v))), f = v / p;
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
 }
-let geo = null;
+let geo = null, nlines = 0;
+function lineCount() {
+  // per-GPU lines for 2..8 GPUs, otherwise the total
+  const n = hist.length ? hist[hist.length - 1][2].length : 0;
+  return n >= 2 && n <= MAXLINES ? n : 0;
+}
 function draw() {
   const svg = $("svg"), W = svg.clientWidth || 600, H = 220, L = 64, R = 8, T = 8, B = 24;
   svg.setAttribute("viewBox", "0 0 " + W + " " + H);
   svg.replaceChildren();
+  nlines = lineCount();
   const now = Date.now(), t0 = now - HIST * 2000;
-  const ymax = niceMax(Math.max(0, ...hist.map(p => p[1])) * 1.05);
+  const vals = nlines ? hist.flatMap(p => p[2].filter(v => v != null)) : hist.map(p => p[1]);
+  const ymax = niceMax(Math.max(0, ...vals) * 1.05);
   const x = t => L + (t - t0) / (now - t0) * (W - L - R), y = v => T + (1 - v / ymax) * (H - T - B);
   for (let i = 0; i <= 4; i++) {
     const v = ymax * i / 4, yy = y(v);
@@ -224,118 +318,197 @@ function draw() {
     lab.textContent = txt;
     svg.append(lab);
   }
-  if (hist.length > 1) {
-    const d = hist.map((p, i) => (i ? "L" : "M") + x(p[0]).toFixed(1) + " " + y(p[1]).toFixed(1)).join("");
-    svg.append(svgEl("path", { d, fill: "none", stroke: "var(--series-1)", "stroke-width": 2,
-                               "stroke-linejoin": "round", "stroke-linecap": "round" }));
-  }
+  // a paused GPU (null) breaks its line rather than drawing a drop to zero
+  const line = (get, color) => {
+    let d = "", pen = false;
+    for (const p of hist) {
+      const v = get(p);
+      if (v == null) { pen = false; continue; }
+      d += (pen ? "L" : "M") + x(p[0]).toFixed(1) + " " + y(v).toFixed(1);
+      pen = true;
+    }
+    if (d) svg.append(svgEl("path", { d, fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  };
+  if (nlines) for (let g = 0; g < nlines; g++) line(p => p[2][g], "var(--s" + (g + 1) + ")");
+  else line(p => p[1], "var(--s1)");
   const cross = svgEl("line", { y1: T, y2: H - B, stroke: "var(--axis)", "stroke-width": 1, visibility: "hidden" });
-  const mark = svgEl("circle", { r: 4, fill: "var(--series-1)", stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" });
-  svg.append(cross, mark);
-  geo = { x, y, cross, mark, L, W, R };
+  svg.append(cross);
+  const marks = [];
+  for (let g = 0; g < Math.max(nlines, 1); g++) {
+    const m = svgEl("circle", { r: 4, fill: "var(--s" + (g + 1) + ")", stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" });
+    svg.append(m); marks.push(m);
+  }
+  geo = { x, y, cross, marks };
+  // a legend only when there are two or more lines
+  const lg = $("legend");
+  lg.replaceChildren();
+  for (let g = 0; g < nlines; g++) { const s = el("span"); s.append(swatch(g), "GPU " + g); lg.append(s); }
 }
 function hover(ev) {
   if (!geo || !hist.length) return;
   const svg = $("svg"), rect = svg.getBoundingClientRect(), px = ev.clientX - rect.left;
   let best = 0, bd = Infinity;
   hist.forEach((p, i) => { const d = Math.abs(geo.x(p[0]) - px); if (d < bd) { bd = d; best = i; } });
-  const p = hist[best], cx = geo.x(p[0]), cy = geo.y(p[1]);
+  const p = hist[best], cx = geo.x(p[0]);
   geo.cross.setAttribute("x1", cx); geo.cross.setAttribute("x2", cx); geo.cross.setAttribute("visibility", "visible");
-  geo.mark.setAttribute("cx", cx); geo.mark.setAttribute("cy", cy); geo.mark.setAttribute("visibility", "visible");
+  geo.marks.forEach((m, g) => {
+    const v = nlines ? p[2][g] : p[1];
+    if (v == null) { m.setAttribute("visibility", "hidden"); return; }
+    m.setAttribute("cx", cx); m.setAttribute("cy", geo.y(v)); m.setAttribute("visibility", "visible");
+  });
   const tip = $("tip");
-  tip.replaceChildren(el("strong", fmtHash(p[1])), el("span", fmtTime(p[0]), "muted"));
+  tip.replaceChildren(el("strong", fmtHash(p[1]) + (nlines ? " total" : "")), el("span", fmtTime(p[0]), "muted"));
+  for (let g = 0; g < nlines; g++) {
+    const r = el("div", null, "r");
+    r.append(swatch(g), "GPU " + g, el("b", p[2][g] == null ? "paused" : fmtHash(p[2][g])));
+    tip.append(r);
+  }
   tip.style.display = "block";
-  const tw = tip.offsetWidth;
-  tip.style.left = Math.min(Math.max(cx + 12, 0), rect.width - tw) + "px";
-  tip.style.top = Math.max(cy - 44, 0) + "px";
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  tip.style.left = Math.max(cx + 12 + tw > rect.width ? cx - 12 - tw : cx + 12, 0) + "px";
+  tip.style.top = Math.max(Math.min(ev.clientY - rect.top - th / 2, rect.height - th), 0) + "px";
 }
 function unhover() {
   $("tip").style.display = "none";
-  if (geo) { geo.cross.setAttribute("visibility", "hidden"); geo.mark.setAttribute("visibility", "hidden"); }
+  if (geo) { geo.cross.setAttribute("visibility", "hidden"); geo.marks.forEach(m => m.setAttribute("visibility", "hidden")); }
 }
 $("svg").addEventListener("pointermove", hover);
 $("svg").addEventListener("pointerleave", unhover);
 window.addEventListener("resize", draw);
 
 function histTable() {
+  const n = nlines;
+  const hr = el("tr");
+  hr.append(el("th", "Time"), el("th", "Total", "n"));
+  for (let g = 0; g < n; g++) hr.append(el("th", "GPU " + g, "n"));
+  document.querySelector("#histtab thead").replaceChildren(hr);
   const tb = document.querySelector("#histtab tbody");
   tb.replaceChildren();
   for (const p of hist.slice(-30).reverse()) {
     const tr = el("tr");
     tr.append(el("td", fmtTime(p[0])), el("td", fmtHash(p[1]), "n"));
+    for (let g = 0; g < n; g++) tr.append(el("td", p[2][g] == null ? "–" : fmtHash(p[2][g]), "n"));
     tb.append(tr);
   }
 }
 
-// --- polling ---
-function gpuNote(text) {
-  const td = el("td", text, "muted"); td.colSpan = 13;
-  const tr = el("tr"); tr.append(td); $("gpus").replaceChildren(tr);
+// --- GPU cards ---
+function gpuNote(text) { $("gpus").replaceChildren(el("div", text, "card muted")); }
+function gpuState(g) {
+  if (g.failed) return status("critical", "✕", "Failed, retrying");
+  if (g.paused) return status("warning", "‖", "Paused");
+  const t = g.throttle || [];
+  if (t.includes("thermal")) return status("warning", "!", "Heat-limited");
+  if (t.includes("slowdown")) return status("warning", "!", "Slowed down");
+  return status("good", "✓", "Mining");
+}
+function reading(label, value, warn) {
+  const d = el("div"); d.append(el("dt", label), el("dd", value, warn ? "warn" : null)); return d;
 }
 function renderGpus(s) {
-  const tb = $("gpus");
+  $("gpuTitle").textContent = s.gpus.length ? "GPUs (" + s.gpus.length + ")" : "GPUs";
   if (!s.gpus.length) { gpuNote("No GPUs (CPU benchmark or no CUDA device)"); return; }
-  tb.replaceChildren();
+  const box = $("gpus");
+  box.replaceChildren();
+  const lines = s.gpus.length >= 2 && s.gpus.length <= MAXLINES;
   for (const g of s.gpus) {
-    const tr = el("tr");
-    const st = g.failed ? status("critical", "✕", "Failed, retrying")
-             : g.paused ? status("warning", "‖", "Paused")
-             : status("good", "✓", "Mining");
-    const stc = el("td"); stc.append(st);
+    const c = el("article", null, "card gpu" + (g.paused || g.failed ? " off" : ""));
+    c.setAttribute("aria-label", "GPU " + g.slot);
+    const head = el("div", null, "ghead");
+    if (lines) head.append(swatch(g.slot));
+    const nm = el("span", "GPU " + g.slot + " · " + shortName(g.name), "gname");
+    nm.title = g.name + " (CUDA device " + g.device + ")";
     const btn = el("button", g.paused ? "Resume" : "Pause");
     btn.dataset.w = ""; btn.disabled = !writes;
     btn.onclick = () => pause(!g.paused, g.slot);
-    const bc = el("td"); bc.append(btn);
-    tr.append(el("td", String(g.slot)), el("td", g.name + " (sm_" + g.sm + ")"), stc,
-      el("td", g.paused ? "–" : fmtHash(g.hashrate), "n"),
-      el("td", g.temp >= 0 ? g.temp + " °C" : "–", "n"),
-      el("td", g.power > 0 ? g.power + " W" : "–", "n"),
-      el("td", g.hash_per_watt ? fmtHash(g.hash_per_watt) + "/W" : "–", "n"),
-      el("td", g.fan >= 0 ? g.fan + " %" : "–", "n"),
-      el("td", g.clock > 0 ? g.clock + " MHz" : "–", "n"),
-      el("td", g.util >= 0 && !g.paused ? g.util + " %" : "–", "n"),
-      el("td", g.throttle && g.throttle.length && !g.paused ? g.throttle.join(", ") : "–"),
-      el("td", g.batch ? fmtCount(g.batch) : "–", "n"), bc);
-    tb.append(tr);
+    head.append(nm, btn);
+    const r2 = el("div", null, "grow2");
+    r2.append(el("span", g.paused ? "–" : fmtHash(g.hashrate), "grate"), gpuState(g));
+    const t = g.throttle || [];
+    const reads = el("dl", null, "reads");
+    reads.append(
+      reading("Temp", g.temp >= 0 ? g.temp + " °C" : "–", t.includes("thermal")),
+      reading("Power", g.power > 0 ? g.power + " W" : "–"),
+      reading("Fan", g.fan >= 0 ? g.fan + " %" : "–"),
+      reading("Clock", g.clock > 0 ? g.clock + " MHz" : "–"));
+    const det = [];
+    if (g.util >= 0 && !g.paused) det.push("load " + g.util + "%");
+    if (g.hash_per_watt) det.push(fmtHash(g.hash_per_watt) + " per W");
+    if (t.includes("power") && !g.paused) det.push("at power limit");
+    if (g.batch) det.push("batch " + fmtCount(g.batch));
+    det.push("sm_" + g.sm);
+    c.append(head, r2, reads, el("div", det.join(" · "), "gdetail"));
+    box.append(c);
   }
 }
-function renderPools(s) {
+
+// --- pool ---
+function renderPool(s) {
+  const url = (s && s.pool.url) || (cfg && cfg.pools[cfg.pool_index]) || "";
+  $("poolUrl").textContent = url ? url.replace(/^stratum\+(tcp|ssl|tcps):\/\//, "") : "–";
+  $("poolState").replaceChildren(s ? status(s.pool.connected ? "good" : "critical", s.pool.connected ? "✓" : "✕",
+                                            s.pool.connected ? "Connected" : "Connecting") : "");
+  const fee = poolFee(url, s ? s.algo : cfg && cfg.algo);
+  $("poolFee").textContent = fee ? "DigiHash pool fee " + fee + " · the miner takes no fee" : "";
+  const user = (cfg && cfg.user) || "";
+  $("poolUser").textContent = user ? "Paying to " + user : "";
+  const addr = user.split(".")[0];
+  const st = $("poolStats");
+  if (fee && /^[A-Za-z0-9]{20,100}$/.test(addr)) { st.href = "https://digihash.digibyte.io/workers/" + addr; st.hidden = false; }
+  else st.hidden = true;
   const ul = $("pools");
   ul.replaceChildren();
-  if (!cfg) return;
+  if (!cfg || cfg.pools.length < 2) return;
   cfg.pools.forEach((u, i) => {
     const li = el("li");
-    const active = s && i === s.pool.index;
+    const active = s ? i === s.pool.index : i === cfg.pool_index;
     li.append(el("span", u.replace(/^stratum\+(tcp|ssl|tcps):\/\//, ""), "url"),
-      active ? status(s.pool.connected ? "good" : "critical", s.pool.connected ? "✓" : "✕",
-                      s.pool.connected ? "Connected" : "Connecting") : el("span", i ? "Backup" : "Primary", "muted"));
+      el("span", active ? "In use" : i ? "Backup" : "Primary", "muted"));
     if (!active) { const b = el("button", "Use"); b.dataset.w = ""; b.disabled = !writes; b.onclick = () => usePool(i); li.append(b); }
     ul.append(li);
   });
 }
+
+// --- polling ---
 let lastSummary = null;
+function browserState(s) {
+  if (APP) return;   // the desktop app shows its own state here
+  $("state").replaceChildren(s ? (s.paused ? status("warning", "‖", "Paused") : status("good", "✓", "Mining"))
+                               : status("critical", "✕", "Miner not reachable"));
+}
 async function refresh() {
   try {
     const r = await fetch("/1/summary", { cache: "no-store" });
     const s = await r.json();
     lastSummary = s;
-    $("hdr").textContent = s.algo + " · v" + s.version + (s.paused ? " · paused" : "");
+    $("algo").textContent = s.algo;
+    $("ver").textContent = "v" + s.version;
+    browserState(s);
     $("hero").textContent = fmtHash(s.hashrate);
-    $("acc").textContent = fmtCount(s.shares.accepted);
-    $("rej").textContent = fmtCount(s.shares.rejected);
+    const n = s.gpus.length, on = s.gpus.filter(g => !g.paused && !g.failed).length;
+    $("heroSub").textContent = s.paused ? "paused" : n ? "total · " + on + " of " + n + " GPU" + (n > 1 ? "s" : "") + " mining" : "total hashrate";
+    const a = s.shares.accepted, rj = s.shares.rejected;
+    $("acc").textContent = fmtCount(a);
+    $("rej").replaceChildren(fmtCount(rj), el("small", a + rj ? " " + (100 * rj / (a + rj)).toFixed(1) + "%" : ""));
+    const watts = s.gpus.reduce((t, g) => t + (g.power > 0 ? g.power : 0), 0);
+    $("pwr").textContent = watts ? watts + " W" : "–";
+    $("eff").textContent = watts && s.hashrate ? fmtHash(s.hashrate / watts) + "/W" : "–";
     $("blk").textContent = fmtCount(s.shares.blocks);
+    $("blkTile").hidden = !s.shares.blocks;
     $("diff").textContent = s.pool.difficulty ? Number(s.pool.difficulty.toPrecision(4)).toString() : "–";
     $("up").textContent = fmtUp(s.uptime);
-    hist.push([Date.now(), s.hashrate]);
+    hist.push([Date.now(), s.hashrate, s.gpus.map(g => g.paused || g.failed ? null : g.hashrate)]);
     while (hist.length > HIST) hist.shift();
-    draw(); histTable(); renderGpus(s); renderPools(s);
+    draw(); histTable(); renderGpus(s); renderPool(s);
   } catch (e) {
     // don't leave the last figures up as if they were live
-    $("hdr").textContent = "miner not reachable";
+    browserState(null);
     if (lastSummary) {
       lastSummary = null;
-      for (const id of ["hero", "acc", "rej", "blk", "diff", "up"]) $(id).textContent = "–";
+      for (const id of ["hero", "acc", "rej", "pwr", "eff", "blk", "diff", "up"]) $(id).textContent = "–";
+      $("heroSub").textContent = "total hashrate";
       gpuNote("Miner not reachable");
+      $("poolState").replaceChildren();
     }
   }
 }
@@ -346,7 +519,7 @@ async function refreshConfig() {
     $("tokenHint").textContent = writes ? "" : "Controls are off: start the miner with --api-token.";
     document.querySelectorAll("[data-w]").forEach(b => b.disabled = !writes);
     if (!$("pUser").value) $("pUser").value = cfg.user;
-    renderPools(lastSummary);
+    renderPool(lastSummary);
   } catch (e) { /* the summary poll reports it */ }
 }
 refreshConfig().then(refresh);
