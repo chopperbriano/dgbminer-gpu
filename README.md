@@ -54,12 +54,32 @@ The miner connects to **stratum pools only**. Solo mining against a local
 DigiByte node (getblocktemplate / getwork) is not supported.
 
 ```powershell
-# dgbminergpu ALGO ADDRESS POOL -- all GPUs, each tuned automatically
+# dgbminergpu ALGO ADDRESS [POOL] -- all GPUs, each tuned automatically
+.\dgbminergpu.exe odo dgb1qYOURADDRESS                      # default pool (DigiHash)
 .\dgbminergpu.exe odo dgb1qYOURADDRESS pool.example.com:3333
 
 # Name the rig (ADDRESS.name), use only GPUs 0 and 2, TLS pool
 .\dgbminergpu.exe skein dgb1qYOURADDRESS.rig1 stratum+ssl://pool.example.com:4433 -d 0,2
 ```
+
+**Default pool:** with no POOL, the miner (and the GUI's pool field) uses
+[DigiHash](https://digihash.digibyte.io/getting_started), on the port with the
+lowest starting difficulty, the one meant for a single rig:
+
+| Algo | Pool | Starting difficulty | Pool fee |
+|---|---|---:|---:|
+| sha256d | `digihash.digibyte.io:3008` | 25000 | 10% |
+| scrypt | `digihash.digibyte.io:3009` | 8192 | 10% |
+| skein | `digihash.digibyte.io:3011` | 0.001 | 10% |
+| qubit | `digihash.digibyte.io:3012` | 0.01 | 10% |
+| odo | `digihash.digibyte.io:3013` | 0.01 | 9.5% |
+
+The pool then adjusts the difficulty. Payouts are automatic from 25 DGB; see
+your stats at `digihash.digibyte.io/workers/YOUR-ADDRESS`. On sha256d a GPU is
+slow against a pool sized for ASICs: at difficulty 25000 an RTX 4090 (about
+9 GH/s) finds a share about every 3 hours. Mine odo, qubit or skein on GPUs.
+Ports and fees were taken from DigiHash's page on 2026-12-16; if they change,
+give the pool on the command line.
 
 **Backup pools:** list more pools after the first, separated by commas, or
 add `--pool URL` for each. After 3 failed connects in a row the miner moves to

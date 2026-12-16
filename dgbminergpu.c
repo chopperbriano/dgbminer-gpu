@@ -2413,7 +2413,7 @@ void show_usage_and_exit(int status)
                 fprintf(stderr, "Try `--help' for more information.\n");
 //		fprintf(stderr, "Try `" PACKAGE_NAME " --help' for more information.\n");
 	else
-		printf(usage_short);
+		fputs(usage_short, stdout);
 	exit(status);
 }
 
@@ -2738,7 +2738,7 @@ void parse_arg(int key, char *arg )
 		opt_timeout = v;
 		break;
 	case 1108:  // --help-all
-		printf( usage );
+		fputs( usage, stdout );
 		exit( 0 );
 	case 1107:  // --dry-run
 		opt_dry_run = 1;
@@ -3264,10 +3264,44 @@ uint32_t gpu_batch_current( int thr_id )
 // Short form "dgbminergpu <algo> <address> --pool URL": the address is the
 // pool username (pools accept ADDRESS or ADDRESS.worker), password "x".
 // Only stratum pools are supported; there is no solo/getblocktemplate mode.
+// Default pool when none is given: DigiHash (digihash.digibyte.io), the
+// lowest starting-difficulty port of each algo (the one for a single rig;
+// the pool raises the difficulty from there). Ports and fees as listed on
+// https://digihash.digibyte.io/getting_started (checked 2026-12-16).
+#define DEFAULT_POOL_HOST "digihash.digibyte.io"
+
+static const char *default_pool_url( int algo, const char **fee )
+{
+   *fee = "10%";
+   switch ( algo )
+   {
+      case ALGO_SHA256D: return "stratum+tcp://" DEFAULT_POOL_HOST ":3008";
+      case ALGO_SCRYPT:  return "stratum+tcp://" DEFAULT_POOL_HOST ":3009";
+      case ALGO_SKEIN:   return "stratum+tcp://" DEFAULT_POOL_HOST ":3011";
+      case ALGO_QUBIT:   return "stratum+tcp://" DEFAULT_POOL_HOST ":3012";
+      case ALGO_ODO:     *fee = "9.5%";
+                         return "stratum+tcp://" DEFAULT_POOL_HOST ":3013";
+      default:           return NULL;
+   }
+}
+
 static void apply_simple_mode( void )
 {
    if ( opt_benchmark ) return;
 
+   if ( !short_url && !opt_testnet )
+   {
+      const char *fee;
+      const char *url = default_pool_url( opt_algo, &fee );
+      if ( url )
+      {
+         pool_add_as_primary = 1;
+         parse_arg( 'o', (char*)url );
+         pool_add_as_primary = 0;
+         applog( LOG_INFO, "No pool given: using DigiHash %s (pool fee %s). "
+                 "Give a POOL to use another.", url, fee );
+      }
+   }
    if ( !short_url )
    {
       fprintf( stderr, "A pool is required, e.g. "

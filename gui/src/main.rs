@@ -22,6 +22,26 @@ use tauri::{Manager, State};
 
 const ALGOS: [&str; 5] = ["odo", "qubit", "skein", "scrypt", "sha256d"];
 const MINER_EXE: &str = "dgbminergpu.exe";
+// Default pool per algo: DigiHash (digihash.digibyte.io), the lowest
+// starting-difficulty port, as in the miner. Fee 10%, odo 9.5%.
+const DEFAULT_POOLS: [(&str, &str); 5] = [
+    ("odo", "digihash.digibyte.io:3013"),
+    ("qubit", "digihash.digibyte.io:3012"),
+    ("skein", "digihash.digibyte.io:3011"),
+    ("scrypt", "digihash.digibyte.io:3009"),
+    ("sha256d", "digihash.digibyte.io:3008"),
+];
+
+fn default_pool(algo: &str) -> &'static str {
+    DEFAULT_POOLS.iter().find(|(a, _)| *a == algo).map_or("", |(_, p)| *p)
+}
+
+// An empty pool field means the default pool for the chosen algo.
+fn fill_default_pool(s: &mut Settings) {
+    if s.pools.trim().is_empty() {
+        s.pools = default_pool(&s.algo).to_string();
+    }
+}
 const LOG_CAP: usize = 4000;
 const BACKOFF_MIN: u64 = 5;
 const BACKOFF_MAX: u64 = 60;
@@ -48,7 +68,7 @@ impl Default for Settings {
         Settings {
             algo: "odo".into(),
             address: String::new(),
-            pools: String::new(),
+            pools: default_pool("odo").into(),
             password: String::new(),
             devices: String::new(),
             intensity: String::new(),
@@ -104,10 +124,12 @@ fn gui_log(g: &mut Inner, msg: &str) {
 // ---------------------------------------------------------------- settings
 
 fn load_settings(path: &Path) -> Settings {
-    std::fs::read_to_string(path)
+    let mut s: Settings = std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    fill_default_pool(&mut s);
+    s
 }
 
 fn store_settings(path: &Path, s: &Settings) -> Result<(), String> {
@@ -388,6 +410,7 @@ struct StateOut {
     settings: Settings,
     status: Status,
     algos: [&'static str; 5],
+    default_pools: [(&'static str, &'static str); 5],
     settings_file: String,
 }
 
@@ -419,6 +442,7 @@ fn get_state(app: State<'_, Arc<App>>) -> StateOut {
         settings: g.settings.clone(),
         status: status(&g),
         algos: ALGOS,
+        default_pools: DEFAULT_POOLS,
         settings_file: app.settings_path.display().to_string(),
     }
 }
@@ -430,6 +454,7 @@ fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Result<(), Str
         *f = f.trim().to_string();
     }
     s.pools = s.pools.split(',').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(",");
+    fill_default_pool(&mut s);
     store_settings(&app.settings_path, &s)?;
     app.lock().settings = s;
     Ok(())

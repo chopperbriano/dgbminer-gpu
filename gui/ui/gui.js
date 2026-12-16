@@ -74,7 +74,7 @@ function fmtUp(s) {
 const FIELDS = [
   ["algo", "Algorithm", null, "select"],
   ["address", "Wallet", "Your DigiByte address. Add .name to name this rig, e.g. dgb1q….rig1", "text"],
-  ["pools", "Pool", "host:port or stratum+ssl://host:port. Backups after commas.", "text"],
+  ["pools", "Pool", "Filled in with DigiHash (digihash.digibyte.io, fee 10%, odo 9.5%) for the chosen algorithm. Or your own host:port or stratum+ssl://host:port; backups after commas.", "text"],
   ["password", "Pool password", "Usually leave empty (sends x).", "text"],
   ["devices", "GPUs", "Empty = all GPUs. Or device numbers, e.g. 0,2", "text"],
   ["intensity", "Intensity", "Empty = auto (recommended). Or N, or one N per GPU.", "text"],
@@ -153,10 +153,19 @@ function fillForm() {
   const s = state.settings;
   form.algo.replaceChildren(...state.algos.map(a => el("option", { value: a, text: a })));
   for (const [key] of FIELDS) form[key].value = s[key] ?? "";
+  form.algo.onchange = onAlgoChange;
   form.autostart.checked = !!s.autostart;
   form.restart.checked = !!s.restart;
   $g.file.textContent = "Saved in " + state.settings_file;
   $g.formMsg.textContent = "";
+}
+
+// Picking another algorithm moves a default (DigiHash) pool to that
+// algorithm's port; a pool the user typed is left alone.
+function onAlgoChange() {
+  const defs = Object.fromEntries((state && state.default_pools) || []);
+  const cur = form.pools.value.trim();
+  if (!cur || Object.values(defs).includes(cur)) form.pools.value = defs[form.algo.value] || cur;
 }
 
 function readForm() {

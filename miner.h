@@ -639,15 +639,16 @@ const char* algo_name( enum algos a );
 
 // Shown by --help: only what a home miner needs. --help-all shows `usage`.
 static char const usage_short[] = "\
-Usage: dgbminergpu ALGO ADDRESS POOL [OPTIONS]\n\
+Usage: dgbminergpu ALGO ADDRESS [POOL] [OPTIONS]\n\
 \n\
-  dgbminergpu odo dgb1qYOURADDRESS pool.example.com:3333\n\
+  dgbminergpu odo dgb1qYOURADDRESS\n\
   dgbminergpu qubit dgb1qYOURADDRESS.rig1 stratum+ssl://pool.example.com:4433\n\
 \n\
   ALGO      odo, qubit, skein, scrypt or sha256d\n\
   ADDRESS   your DigiByte address; add .name to name this rig on the pool\n\
   POOL      host:port, or a stratum+tcp:// or stratum+ssl:// URL\n\
             (several, comma-separated: the first is primary, the rest backups)\n\
+            default: DigiHash, digihash.digibyte.io (fee 10%, odo 9.5%)\n\
 \n\
 Every NVIDIA GPU is used and each one tunes its own batch size.\n\
 \n\
@@ -665,13 +666,15 @@ Common options:\n\
 ";
 
 static char const usage[] = "\
-Usage: dgbminergpu ALGO ADDRESS POOL [OPTIONS]\n\
+Usage: dgbminergpu ALGO ADDRESS [POOL] [OPTIONS]\n\
 \n\
   ALGO:     sha256d, scrypt, skein, qubit, odo\n\
   ADDRESS:  your DigiByte address, used as the pool username\n\
             (most pools accept ADDRESS.workername)\n\
   POOL:     host:port, stratum+tcp://host:port or stratum+ssl://host:port\n\
             (solo mining against a local node is not supported)\n\
+            default: DigiHash, digihash.digibyte.io, lowest-difficulty port:\n\
+            sha256d 3008, scrypt 3009, skein 3011, qubit 3012, odo 3013\n\
 \n\
 All options:\n\
  Pool\n\
