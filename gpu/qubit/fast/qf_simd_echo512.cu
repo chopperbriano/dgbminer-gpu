@@ -107,8 +107,9 @@ static uint4 *d_temp4[MAX_GPUS];
 	} while (0)
 //END OF ECHO MACROS-------------------------
 
+template<bool NC>
 __device__ __forceinline__
-static void SIMD_Compress(uint32_t *A,const uint32_t thr_offset,const uint4 *const __restrict__ g_fft4){
+static void SIMD_Compress(uint32_t *A,const uint32_t thr_offset,const uint4 *const g_fft4){
 
 	uint32_t IV[32];
 
@@ -117,7 +118,7 @@ static void SIMD_Compress(uint32_t *A,const uint32_t thr_offset,const uint4 *con
 	*(uint2x4*)&IV[16] = *(uint2x4*)&c_IV_512[16];
 	*(uint2x4*)&IV[24] = *(uint2x4*)&c_IV_512[24];
 	
-	Round8(A, thr_offset, g_fft4);
+	Round8<NC>(A, thr_offset, g_fft4);
 	
 	const uint32_t a[4] = {4,13,10,25};
 	
@@ -191,14 +192,32 @@ static void echo_round(const TAB sharedMemory, uint32_t* W, uint32_t &k0){
 }
 
 // C: AES table layout (see qf_aes.cuh); 256-thread blocks for 32 copies.
-template<int C>
+// X (dgbminergpu): also do simd's message expansion here instead of in
+// qf_x11_simd512_gpu_expand_64. Each warp expands its own 32 hashes (8 lanes
+// per hash, 4 hashes at a time) into g_fft4 and reads them straight back,
+// while they are still in L2, then discards the lines (sm_80+) so they are
+// never written back. Without X the vector makes a round trip through DRAM
+// (1 KB written and read per hash, in a kernel that does little else).
+template<int C, bool X>
 __global__
 __launch_bounds__(QF_AES_TPB(C), (C) == 32 ? 3 : 5)
-static void qf_x11_simd512_gpu_compress_64_maxwell_echo512_final(const uint32_t* __restrict__ g_hash,const uint4 *const __restrict__ g_fft4,uint32_t* resNonce, const uint64_t target)
+static void qf_x11_simd512_gpu_compress_64_maxwell_echo512_final(const uint32_t* __restrict__ g_hash, uint4 *const g_fft4, uint32_t* resNonce, const uint64_t target)
 {
 	const uint32_t thread = (blockDim.x * blockIdx.x + threadIdx.x);
 	const uint32_t thr_offset = thread << 6; // thr_id * 128 (je zwei elemente)
-	
+
+	if (X) {
+		const uint32_t first = thread & ~31u;           // this warp's first hash
+		const uint32_t lane8 = threadIdx.x & 7;
+		#pragma unroll 1
+		for (uint32_t p = 0; p < 32; p += 4) {
+			const uint32_t h = first + p + ((threadIdx.x & 31) >> 3);
+			const uint32_t *inpHash = &g_hash[h << 4];
+			qf_simd512_expand_one(__ldg(&inpHash[lane8]), __ldg(&inpHash[lane8 + 8]), &g_fft4[h << 6]);
+		}
+		__syncwarp();   // orders the other lanes' stores before this lane's loads
+	}
+
 	__shared__ __align__(16) uint32_t smem[QF_AES_SMEM_WORDS(C)];
 
 	const typename QfAes<C>::tab sharedMemory = QfAes<C>::setup(smem);
@@ -229,7 +248,16 @@ static void qf_x11_simd512_gpu_compress_64_maxwell_echo512_final(const uint32_t*
 		// rounds below may read sharedMemory before other warps filled it.
 		__syncthreads();
 
-		SIMD_Compress(A, thr_offset, g_fft4);
+		SIMD_Compress<!X>(A, thr_offset, g_fft4);
+#if __CUDA_ARCH__ >= 800
+		if (X) {
+			// This hash's 1 KB is read; drop it from L2 without a write-back.
+			const char *line = (const char *)&g_fft4[thr_offset];
+			#pragma unroll
+			for (int i = 0; i < 8; i++)
+				asm volatile ("discard.global.L2 [%0], 128;" :: "l"(line + 128 * i) : "memory");
+		}
+#endif
 
 		#pragma unroll 16
 		for(int i=0;i<16;i++){
@@ -405,8 +433,10 @@ void qf_x11_simd_echo_512_cpu_free(int thr_id){
 }
 
 // aes: 0 = alexis78 4-table layout, 1 = 32 copies, 2 = 16 copies.
+// fused: expand inside the final kernel (X above) instead of its own kernel.
+// ev_mid (optional): recorded between the expand and final kernels.
 __host__
-void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_t *d_hash, uint32_t *d_resNonce, const uint64_t target, int aes){
+void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_t *d_hash, uint32_t *d_resNonce, const uint64_t target, int aes, int fused, cudaEvent_t ev_mid){
 
 	int dev_id = device_map[thr_id];
 
@@ -415,15 +445,17 @@ void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_
 	const dim3 grid1((8*threads + tpb - 1) / tpb);
 	const dim3 block1(tpb);
 
-	qf_x11_simd512_gpu_expand_64 <<<grid1, block1>>> (threads, d_hash, d_temp4[thr_id]);
-	switch (aes) {
-	case 1:
-		qf_x11_simd512_gpu_compress_64_maxwell_echo512_final<32> <<<threads / QF_AES_TPB(32), QF_AES_TPB(32)>>> (d_hash, d_temp4[thr_id], d_resNonce, target);
-		break;
-	case 2:
-		qf_x11_simd512_gpu_compress_64_maxwell_echo512_final<16> <<<threads / QF_AES_TPB(16), QF_AES_TPB(16)>>> (d_hash, d_temp4[thr_id], d_resNonce, target);
-		break;
-	default:
-		qf_x11_simd512_gpu_compress_64_maxwell_echo512_final<0> <<<threads / QF_AES_TPB(0), QF_AES_TPB(0)>>> (d_hash, d_temp4[thr_id], d_resNonce, target);
+	if (!fused)
+		qf_x11_simd512_gpu_expand_64 <<<grid1, block1>>> (threads, d_hash, d_temp4[thr_id]);
+	if (ev_mid) cudaEventRecord(ev_mid, 0);
+#define QF_FINAL(C, X) qf_x11_simd512_gpu_compress_64_maxwell_echo512_final<C, X> <<<threads / QF_AES_TPB(C), QF_AES_TPB(C)>>> (d_hash, d_temp4[thr_id], d_resNonce, target)
+	switch (aes * 2 + (fused ? 1 : 0)) {
+	case 2: QF_FINAL(32, false); break;
+	case 3: QF_FINAL(32, true);  break;
+	case 4: QF_FINAL(16, false); break;
+	case 5: QF_FINAL(16, true);  break;
+	case 1: QF_FINAL(0, true);   break;
+	default: QF_FINAL(0, false);
 	}
+#undef QF_FINAL
 }

@@ -68,6 +68,8 @@ static int      g_ncand[16];
 static int      g_tune_step[16];   // -1 when done
 static double   g_tune_r[16][DGB_QUBIT_AES_COUNT][QUBIT_TUNE_ROUNDS];  // kH/s per batch
 static int      g_tune_k[16][DGB_QUBIT_AES_COUNT];
+static int      g_prof_at[16];     // batches until the one-time stage timing, 0 = none
+static int      g_pick[16];        // variant in use once tuning is done
 
 // Scan a fixed header with a target 1 in 256 hashes meets; every nonce the
 // GPU returns must pass on the CPU. A broken layout fails with near certainty.
@@ -116,6 +118,8 @@ static void qubit_aes_setup(int thr_id)
     }
     if (g_ncand[thr_id] == 0) g_cand[thr_id][g_ncand[thr_id]++] = 0;
     dgb_qubit_gpu_set_aes(thr_id, g_cand[thr_id][0]);
+    g_prof_at[thr_id] = g_ncand[thr_id] > 1 ? 0 : QUBIT_TUNE_WARMUP;
+    g_pick[thr_id] = g_cand[thr_id][0];
     if (g_ncand[thr_id] > 1) {
         g_tune_step[thr_id] = 0;
         memset(g_tune_r[thr_id], 0, sizeof(g_tune_r[thr_id]));
@@ -162,6 +166,8 @@ static void qubit_tune_record(int thr_id, int aes, uint32_t nonces, double ms)
     }
     dgb_qubit_gpu_set_aes(thr_id, best);
     g_tune_step[thr_id] = -1;
+    g_prof_at[thr_id] = 2;     // then time the picked kernels' stages once
+    g_pick[thr_id] = best;
     applog(LOG_INFO, "GPU #%d: qubit AES layout %s (kH/s: %s)", thr_id,
            dgb_qubit_aes_name(best), line);
 }
@@ -194,6 +200,19 @@ static int qubit_collect(struct work *work, struct thr_info *mythr, uint32_t *en
     if (dgb_gpu_check_error()) return 0;
     gpu_batch_record(thr_id, nonces, ms, g_batch[thr_id]);
     qubit_tune_record(thr_id, tuning, nonces, ms);
+    // One batch timed kernel by kernel, logged for tuning reports.
+    float st[4];
+    if (dgb_qubit_gpu_profile_get(thr_id, st)) {
+        const float sum = st[0] + st[1] + st[2] + st[3];
+        if (sum > 0.f)
+            applog(LOG_INFO, "GPU #%d: qubit stages %s (%% of time): luffa %.0f, cubehash+shavite %.0f, "
+                   "simd expand %.0f, simd+echo %.0f; %.2f ms per M hashes",
+                   thr_id, dgb_qubit_aes_name(g_pick[thr_id]),
+                   100.f * st[0] / sum, 100.f * st[1] / sum, 100.f * st[2] / sum,
+                   100.f * st[3] / sum, sum);
+    }
+    if (g_prof_at[thr_id] > 0 && --g_prof_at[thr_id] == 0)
+        dgb_qubit_gpu_profile_arm(thr_id);
     gpu_worker_ok(thr_id);
     for (int k = 0; k < 2; k++) {
         if (found[k] == UINT32_MAX) continue;

@@ -176,121 +176,129 @@ static void Round8_3_final(uint32_t* A,const uint32_t r,const  uint32_t s,const 
 }
 
 //#define expanded_vector(x) __ldg(&g_fft4[x])
+// NC: read through the non-coherent (read-only) path. dgbminergpu: the
+// fused kernel (qf_simd_echo512.cu, X = true) writes the vector in the same
+// kernel, so it must use an ordinary coherent load instead.
+template<bool NC>
 static __device__ __forceinline__ void expanded_vector(uint32_t* w,const uint4* ptr){
-	asm volatile ("ld.global.nc.v4.u32 {%0,%1,%2,%3}, [%4];"  : "=r"(w[0]), "=r"(w[1]),"=r"(w[2]), "=r"(w[3]) : __LDG_PTR(ptr));
+	if (NC)
+		asm volatile ("ld.global.nc.v4.u32 {%0,%1,%2,%3}, [%4];"  : "=r"(w[0]), "=r"(w[1]),"=r"(w[2]), "=r"(w[3]) : __LDG_PTR(ptr));
+	else
+		asm volatile ("ld.global.v4.u32 {%0,%1,%2,%3}, [%4];"  : "=r"(w[0]), "=r"(w[1]),"=r"(w[2]), "=r"(w[3]) : __LDG_PTR(ptr) : "memory");
 }
 
+template<bool NC>
 __device__ __forceinline__
-static void Round8(uint32_t* A, const uint32_t thr_offset, const uint4 *const __restrict__ g_fft4) {
+static void Round8(uint32_t* A, const uint32_t thr_offset, const uint4 *const g_fft4) {
 
 	uint32_t w[8];
 	uint32_t tmp = thr_offset;
 
 	uint32_t r = 3, s = 23, t = 17, u = 27;
 	
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,0, r, s, A, &A[8], &A[16], &A[24]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,1, s, t, &A[24], A, &A[8], &A[16]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,2, t, u, &A[16], &A[24], A, &A[8]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,3, u, r, &A[8], &A[16], &A[24], A);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,4, r, s, A, &A[8], &A[16], &A[24]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,5, s, t, &A[24], A, &A[8], &A[16]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,6, t, u, &A[16], &A[24], A, &A[8]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,7, u, r, &A[8], &A[16], &A[24], A);
 
 	r = 28; s = 19; t = 22; u = 7;
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,8, r, s, A, &A[8], &A[16], &A[24]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,9, s, t, &A[24], A, &A[8], &A[16]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,10, t, u, &A[16], &A[24], A, &A[8]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,11, u, r, &A[8], &A[16], &A[24], A);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,12, r, s, A, &A[8], &A[16], &A[24]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,13, s, t, &A[24], A, &A[8], &A[16]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,14, t, u, &A[16], &A[24], A, &A[8]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,15, u, r, &A[8], &A[16], &A[24], A);
 
 	r = 29; s = 9; t = 15; u = 5;
 	
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,16, r, s, A, &A[8], &A[16], &A[24]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,17, s, t, &A[24], A, &A[8], &A[16]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,18, t, u, &A[16], &A[24], A, &A[8]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,19, u, r, &A[8], &A[16], &A[24], A);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,20, r, s, A, &A[8], &A[16], &A[24]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,21, s, t, &A[24], A, &A[8], &A[16]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,22, t, u, &A[16], &A[24], A, &A[8]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,23, u, r, &A[8], &A[16], &A[24], A);
 
 	r =  4; s = 13; t = 10; u = 25;
 
- 	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+ 	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,24, r, s, A, &A[8], &A[16], &A[24]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,25, s, t, &A[24], A, &A[8], &A[16]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,26, t, u, &A[16], &A[24], A, &A[8]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_IF(w,27, u, r, &A[8], &A[16], &A[24], A);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,28, r, s, A, &A[8], &A[16], &A[24]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,29, s, t, &A[24], A, &A[8], &A[16]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,30, t, u, &A[16], &A[24], A, &A[8]);
-	expanded_vector(&w[0],&g_fft4[tmp++]);
-	expanded_vector(&w[4],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[0],&g_fft4[tmp++]);
+	expanded_vector<NC>(&w[4],&g_fft4[tmp++]);
 	STEP8_MAJ(w,31, u, r, &A[8], &A[16], &A[24], A);
 
 }
@@ -442,14 +450,14 @@ static void FFT_16(int *y){
 }
 
 /***************************************************/
-#if __CUDA_ARCH__ > 500
-__global__ __launch_bounds__(TPB52_1,9)
-#else
-__global__ __launch_bounds__(TPB50_1,9)
-#endif
-static void qf_x11_simd512_gpu_expand_64(uint32_t threads,const uint32_t* __restrict__ g_hash, uint4 *g_temp4)
+// One hash's message expansion, done by 8 consecutive lanes (thr = lane & 7)
+// with width-8 shuffles; all 8 lanes must be active. data0/data1: words
+// thr and thr + 8 of the 64-byte input hash; temp4: that hash's 64 uint4.
+// dgbminergpu: split out of the kernel so the fused simd+echo kernel can
+// run it too.
+__device__ __forceinline__
+static void qf_simd512_expand_one(const uint32_t data0, const uint32_t data1, uint4 *temp4)
 {
-	const uint32_t threadBloc = (blockDim.x * blockIdx.x + threadIdx.x)>>3;
 	const uint8_t thr        = (threadIdx.x & 7);
 	/* Message Expansion using Number Theoretical Transform similar to FFT */
 	int expanded[32];
@@ -461,19 +469,7 @@ static void qf_x11_simd512_gpu_expand_64(uint32_t threads,const uint32_t* __rest
 	const bool hi = (thr)>=4;
 	const bool lo = (thr)<4;
 	const bool sel = ((threadIdx.x+2)&7) >= 4;  // 2,3,4,5
-	
-	if (threadBloc < threads){
-		
-		const uint32_t hashPosition = threadBloc<<4;
-
-		const uint32_t *inpHash = &g_hash[hashPosition];
-
-		const uint32_t data0 = __ldg(&inpHash[thr]);
-		const uint32_t data1 = __ldg(&inpHash[thr + 8]);
-
-		// Puffer für expandierte Nachricht
-		uint4 *temp4 = &g_temp4[hashPosition<<2];
-
+	{
 		#pragma unroll 4
 		for (uint32_t i=0; i < 4; i++) {
 			expanded[  i] = bfe(__byte_perm(__shfl(data0, i<<1, 8), __shfl(data0, (i<<1)+1, 8), thr),0,8);
@@ -654,5 +650,21 @@ static void qf_x11_simd512_gpu_expand_64(uint32_t threads,const uint32_t* __rest
 		vec0.w = __shfl(__byte_perm(233*P,  233*Q , 0x5410), c_perm[7][thr], 8);
 
 		temp4[56+thr] = vec0;
+	}
+}
+
+#if __CUDA_ARCH__ > 500
+__global__ __launch_bounds__(TPB52_1,9)
+#else
+__global__ __launch_bounds__(TPB50_1,9)
+#endif
+static void qf_x11_simd512_gpu_expand_64(uint32_t threads,const uint32_t* __restrict__ g_hash, uint4 *g_temp4)
+{
+	const uint32_t threadBloc = (blockDim.x * blockIdx.x + threadIdx.x)>>3;
+	const uint32_t thr        = (threadIdx.x & 7);
+	if (threadBloc < threads){
+		const uint32_t hashPosition = threadBloc<<4;
+		const uint32_t *inpHash = &g_hash[hashPosition];
+		qf_simd512_expand_one(__ldg(&inpHash[thr]), __ldg(&inpHash[thr + 8]), &g_temp4[hashPosition<<2]);
 	}
 }

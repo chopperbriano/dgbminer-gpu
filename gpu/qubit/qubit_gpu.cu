@@ -44,7 +44,8 @@ void qf_x11_cubehash_shavite512_cpu_hash_64(int thr_id, uint32_t threads, uint32
 void qf_x11_simd_echo_512_cpu_init(int thr_id, uint32_t threads);
 void qf_x11_simd_echo_512_cpu_free(int thr_id);
 void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_t *d_hash,
-                                           uint32_t *d_resNonce, const uint64_t target, int aes);
+                                           uint32_t *d_resNonce, const uint64_t target, int aes,
+                                           int fused, cudaEvent_t ev_mid);
 
 // cuda_check_cpu_* come from cuda_helper.h.
 
@@ -58,7 +59,11 @@ static uint32_t  g_slot_n[MAX_GPUS][2];          // slot's batch: size, first no
 static uint32_t  g_slot_start[MAX_GPUS][2];
 static uint32_t  g_slot_found[MAX_GPUS][2][2];   // legacy path: results kept here
 static uint64_t  g_target64[MAX_GPUS];           // target words 6..7
-static int       g_aes[MAX_GPUS];                // fast path AES layout, see below
+static int       g_aes[MAX_GPUS];                // fast path kernel variant, see below
+// Stage timing (dgb_qubit_gpu_profile_*): events around each kernel of one batch.
+static cudaEvent_t g_pev[MAX_GPUS][5];
+static int       g_prof[MAX_GPUS];               // 0 off, 1 armed, 2 recorded
+static uint32_t  g_prof_n[MAX_GPUS];
 
 // --selftest hooks (dgbminergpu.c): name each kernel and wait for it, so a
 // kernel that never finishes is reported by name.
@@ -79,9 +84,13 @@ static int qubit_want_legacy(void)
     return e && *e && *e != '0';
 }
 
-// AES table layouts for shavite and echo (gpu/qubit/fast/qf_aes.cuh).
+// Kernel variants: the AES table layout for shavite and echo
+// (gpu/qubit/fast/qf_aes.cuh), and "+x" = simd's message expansion done
+// inside the simd+echo kernel (no 1 KB per hash round trip through DRAM).
 // Which is fastest depends on the GPU, so the miner times them per card.
-static const char *const g_aes_names[DGB_QUBIT_AES_COUNT] = { "4t", "sp32", "sp16" };
+// Variant v uses layout v % 3 and is fused when v >= 3.
+static const char *const g_aes_names[DGB_QUBIT_AES_COUNT] = {
+    "4t", "sp32", "sp16", "4t+x", "sp32+x", "sp16+x" };
 
 extern "C" int dgb_qubit_gpu_aes_count(int thr_id)
 {
@@ -156,6 +165,9 @@ extern "C" void dgb_qubit_gpu_free(int thr_id)
         cudaFree(g_d_res[thr_id]);     g_d_res[thr_id] = NULL;
         cudaFreeHost(g_h_res[thr_id]); g_h_res[thr_id] = NULL;
         for (int s = 0; s < 2; s++) cudaEventDestroy(g_ev[thr_id][s]);
+        if (g_pev[thr_id][0])
+            for (int i = 0; i < 5; i++) { cudaEventDestroy(g_pev[thr_id][i]); g_pev[thr_id][i] = NULL; }
+        g_prof[thr_id] = 0;
     }
     g_init[thr_id] = 0;
 }
@@ -217,14 +229,22 @@ extern "C" void dgb_qubit_gpu_launch(int thr_id, int slot, uint32_t throughput,
     // past the requested range are dropped, so this GPU never submits a
     // nonce from a neighbouring GPU's slice.
     const uint32_t launch = (throughput + 255u) & ~255u;
+    const int layout = g_aes[thr_id] % 3, fused = g_aes[thr_id] >= 3;
+    const int prof = g_prof[thr_id] == 1;
+    cudaEvent_t *pe = g_pev[thr_id];
     cudaMemsetAsync(d_res, 0xff, 2 * sizeof(uint32_t));
     st_kernel("qubit: result reset done; launching kernel 1/3 (luffa)");
+    if (prof) cudaEventRecord(pe[0], 0);
     qf_qubit_luffa512_cpu_hash_80(thr_id, launch, startNonce, g_d_hash[thr_id]);
+    if (prof) cudaEventRecord(pe[1], 0);
     st_kernel("qubit kernel 1/3 (luffa) running");
-    qf_x11_cubehash_shavite512_cpu_hash_64(thr_id, launch, g_d_hash[thr_id], g_aes[thr_id]);
+    qf_x11_cubehash_shavite512_cpu_hash_64(thr_id, launch, g_d_hash[thr_id], layout);
+    if (prof) cudaEventRecord(pe[2], 0);
     st_kernel("qubit kernel 2/3 (cubehash+shavite) running");
     qf_x11_simd_echo512_cpu_hash_64_final(thr_id, launch, g_d_hash[thr_id],
-                                          d_res, g_target64[thr_id], g_aes[thr_id]);
+                                          d_res, g_target64[thr_id], layout, fused,
+                                          prof ? pe[3] : NULL);
+    if (prof) { cudaEventRecord(pe[4], 0); g_prof[thr_id] = 2; g_prof_n[thr_id] = launch; }
     st_kernel("qubit kernel 3/3 (simd+echo) running");
     cudaMemcpyAsync(g_h_res[thr_id] + 2 * slot, d_res, 2 * sizeof(uint32_t),
                     cudaMemcpyDeviceToHost, 0);
@@ -249,6 +269,45 @@ extern "C" uint32_t dgb_qubit_gpu_collect(int thr_id, int slot, uint32_t *secNon
     if (r0 >= throughput) return UINT32_MAX;
     if (r1 < throughput && r1 != r0) *secNonce = startNonce + r1;
     return startNonce + r0;
+}
+
+// Time each kernel of the next batch (once). Fast path only.
+extern "C" void dgb_qubit_gpu_profile_arm(int thr_id)
+{
+    if (!g_init[thr_id] || g_legacy[thr_id]) return;
+    if (!g_pev[thr_id][0])
+        for (int i = 0; i < 5; i++)
+            if (cudaEventCreate(&g_pev[thr_id][i]) != cudaSuccess) {
+                cudaGetLastError();
+                for (int k = 0; k < i; k++) { cudaEventDestroy(g_pev[thr_id][k]); g_pev[thr_id][k] = NULL; }
+                g_pev[thr_id][0] = NULL;
+                return;
+            }
+    g_prof[thr_id] = 1;
+}
+
+// After that batch was collected: ms per million hashes for luffa,
+// cubehash+shavite, simd expand (0 when fused) and simd+echo. Returns 1
+// once, when the numbers are there.
+extern "C" int dgb_qubit_gpu_profile_get(int thr_id, float ms_per_m[4])
+{
+    if (g_prof[thr_id] != 2) return 0;
+    // Not finished yet (it may be the batch queued behind this one): try
+    // again at the next collect instead of stalling the queue.
+    const cudaError_t q = cudaEventQuery(g_pev[thr_id][4]);
+    if (q == cudaErrorNotReady) return 0;
+    g_prof[thr_id] = 0;
+    if (q != cudaSuccess) return 0;     // a real error shows up in the next check
+    const float scale = 1e6f / (float)g_prof_n[thr_id];
+    for (int i = 0; i < 4; i++) {
+        float ms = 0.f;
+        if (cudaEventElapsedTime(&ms, g_pev[thr_id][i], g_pev[thr_id][i + 1]) != cudaSuccess) {
+            cudaGetLastError();
+            return 0;
+        }
+        ms_per_m[i] = ms * scale;
+    }
+    return 1;
 }
 
 extern "C" uint32_t dgb_qubit_gpu_scan(int thr_id, uint32_t throughput,

@@ -25,14 +25,22 @@ uint32_t dgb_qubit_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce
 void     dgb_qubit_gpu_launch(int thr_id, int slot, uint32_t throughput, uint32_t startNonce);
 uint32_t dgb_qubit_gpu_collect(int thr_id, int slot, uint32_t *secNonce);
 
-// AES table layout used by the shavite and echo kernels: 0 "4t" (alexis78,
-// 4 tables), 1 "sp32" (32 bank-private copies), 2 "sp16" (16 copies).
+// Kernel variant. AES table layout used by the shavite and echo kernels:
+// 0 "4t" (alexis78, 4 tables), 1 "sp32" (32 bank-private copies), 2 "sp16"
+// (16 copies); 3..5 are the same with simd's message expansion fused into
+// the simd+echo kernel ("4t+x", "sp32+x", "sp16+x").
 // The miner checks each against the CPU and times them per GPU.
-#define DGB_QUBIT_AES_COUNT 3
+#define DGB_QUBIT_AES_COUNT 6
 int         dgb_qubit_gpu_aes_count(int thr_id);   // 1 on the legacy path
 void        dgb_qubit_gpu_set_aes(int thr_id, int aes);
 const char *dgb_qubit_aes_name(int aes);
 int         dgb_qubit_aes_parse(const char *s);    // name -> index, or -1
+
+// Kernel timing for one batch: arm, then after the next collect, get
+// ms per million hashes for luffa, cubehash+shavite, simd expand (0 when
+// fused) and simd+echo. get returns 1 once when the numbers are ready.
+void        dgb_qubit_gpu_profile_arm(int thr_id);
+int         dgb_qubit_gpu_profile_get(int thr_id, float ms_per_m[4]);
 
 #ifdef __cplusplus
 }
