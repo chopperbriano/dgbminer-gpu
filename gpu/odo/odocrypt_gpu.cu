@@ -454,9 +454,12 @@ __device__ __forceinline__ void odo_scan_body(uint32_t threads, uint32_t startNo
     odo_hash_words<MH>(hdr, h, (const uint8_t *)s_tab,
                        (const uint16_t *)(s_tab + ODO_SBOX1_BYTES / 16));
 
-    if (h[7] > d_target[7]) return;
+    // hash <= target, most significant word first. (This used to skip the
+    // "h[7] < target[7]: accept" step and went on to word 6, so at a pool
+    // difficulty such as 0.01, whose target has word 6 = 0, nearly every
+    // share was dropped.)
     #pragma unroll
-    for (int i = 6; i >= 0; i--) {
+    for (int i = 7; i >= 0; i--) {
         if (h[i] > d_target[i]) return;
         if (h[i] < d_target[i]) break;
     }

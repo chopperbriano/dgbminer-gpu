@@ -148,6 +148,24 @@ int dgb_odo_selftest_device(int thr, int dev)
     target[7] = 0x000fffffu;
     dgb_odo_gpu_set_target(thr, target);
 
+    // A pool-shaped target: what difficulty 0.01 gives (word 7 small, words
+    // 4-6 zero). The GPU must return exactly the nonces the CPU finds; a
+    // compare that does not accept on "word 7 below target" finds none.
+    uint32_t pool_t[8] = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+                           0, 0, 0, 0x003fffffu };
+    const uint32_t pool_start = 5000u;
+    uint32_t pool_n = 0;
+    uint32_t cpu_hits[16];
+    int ncpu = 0;
+    // About one hit per 1024 nonces: scan until the CPU has 2 (or 64K).
+    for (uint32_t n = pool_start; ncpu < 2 && n < pool_start + 65536u; n++, pool_n++) {
+        uint32_t h[20], vh[8];
+        memcpy(h, hdr, sizeof(h));
+        h[19] = odo_t_swab(n);
+        odo_hash_80_cpu(key, h, vh);
+        if (hash_le_target(vh, pool_t) && ncpu < 16) cpu_hits[ncpu++] = n;
+    }
+
     // Every kernel the miner may pick: generic, and the per-epoch ones the
     // driver compiled for this key.
     static const char *const name[3] = { "generic ", "epoch   ", "epoch-mh" };
@@ -182,10 +200,23 @@ int dgb_odo_selftest_device(int thr, int dev)
             good += hash_le_target(vh, target);
         }
         const int scan_ok = nf > 0 && good == nf;
+
+        dgb_odo_gpu_set_target(thr, pool_t);
+        uint32_t pf[8];
+        int np = dgb_odo_gpu_scan(thr, pool_n, pool_start, pf, 8);
+        dgb_odo_gpu_set_target(thr, target);
+        int pmatch = 0;
+        for (int k = 0; k < np; k++)
+            for (int c = 0; c < ncpu; c++)
+                if (pf[k] == cpu_hits[c]) { pmatch++; break; }
+        const int want = ncpu < 8 ? ncpu : 8;
+        const int pool_ok = ncpu > 0 && np == want && pmatch == np;
+
         fprintf(stdout, "  odo/%s: device hash vs CPU %s, mining kernel: %d nonces returned, "
-                "%d pass CPU check  %s\n", name[kind], dev_ok ? "OK" : "FAIL", nf, good,
-                dev_ok && scan_ok ? "OK" : "FAIL");
-        failures += !(dev_ok && scan_ok);
+                "%d pass CPU check, pool target %d/%d  %s\n", name[kind],
+                dev_ok ? "OK" : "FAIL", nf, good, pmatch, ncpu,
+                dev_ok && scan_ok && pool_ok ? "OK" : "FAIL");
+        failures += !(dev_ok && scan_ok && pool_ok);
     }
     dgb_odo_gpu_free(thr);
     return failures;

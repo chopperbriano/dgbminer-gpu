@@ -388,6 +388,14 @@ void proper_exit(int reason)
 			ShowWindow(hcon, SW_SHOWMINNOACTIVE);
 		}
 	}
+	// End without exit()'s teardown. exit() runs the C runtime's and the
+	// CUDA runtime's cleanup and unloads the driver DLL while GPU worker
+	// threads may still be launching kernels; a launch into a context that
+	// is being destroyed crashes ("memory could not be read" on Q). Nothing
+	// here needs saving, and Windows and the NVIDIA driver free the GPU
+	// memory and contexts of an ended process.
+	fflush(NULL);
+	TerminateProcess(GetCurrentProcess(), (UINT)reason);
 #endif
 	exit(reason);
 }

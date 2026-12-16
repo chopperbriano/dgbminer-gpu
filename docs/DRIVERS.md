@@ -80,6 +80,19 @@ selftest (`GPU #1: ... PCI 0D:00.0`), so compare it with
 `nvidia-smi --query-gpu=index,pci.bus_id --format=csv` to be sure which card is
 which.
 
+### Task Manager numbers GPUs differently
+
+Windows Task Manager counts every graphics adapter, including a CPU's
+integrated GPU (e.g. AMD Radeon on a Ryzen 7000). On such a PC Task Manager's
+"GPU 0" is the integrated one and the NVIDIA cards are GPU 1, 2, ..., while
+the miner and `nvidia-smi` count only NVIDIA cards from 0. Match them by
+name and PCI address, not by number.
+
+Task Manager's GPU graph also shows the **3D** engine by default, so a card
+mining at full power can read 0-15% there. Pick the **Compute** or **Cuda**
+graph from one of the engine drop-downs, or use `nvidia-smi`, to see the
+real load.
+
 ## PCIe slots and risers
 
 Mining sends almost no data over PCIe. A card in an x4 slot (or an x1 riser)
