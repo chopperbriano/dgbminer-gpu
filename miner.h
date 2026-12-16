@@ -648,7 +648,8 @@ Usage: dgbminergpu ALGO ADDRESS [POOL] [OPTIONS]\n\
   ADDRESS   your DigiByte address; add .name to name this rig on the pool\n\
   POOL      host:port, or a stratum+tcp:// or stratum+ssl:// URL\n\
             (several, comma-separated: the first is primary, the rest backups)\n\
-            default: DigiHash, digihash.digibyte.io (fee 10%, odo 9.5%)\n\
+            default: the DigiHash pool, digihash.digibyte.io\n\
+            (DigiHash's pool fee is 10%, odo 9.5%; this miner takes no fee)\n\
 \n\
 Every NVIDIA GPU is used and each one tunes its own batch size.\n\
 \n\

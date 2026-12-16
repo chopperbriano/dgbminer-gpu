@@ -11,6 +11,10 @@ toolkit: CUDA 13 dropped GTX 900/10 support. The NVIDIA driver must be R525
 or newer (R575+ recommended). R580 is the last driver branch for GTX 900/10
 and Titan V, so those cards stay on it.
 
+**No miner fee.** dgbminergpu has no developer fee or donation: every share
+is mined for your address. The only fee is the one your pool keeps (see
+[Default pool](#mining)).
+
 Builds with **MSVC on Windows x64** via **CMake + VSCode**. Driver versions,
 power limits and known hardware problems: [docs/DRIVERS.md](docs/DRIVERS.md).
 
@@ -48,6 +52,40 @@ The resulting `build/dgbminergpu.exe` is a self-contained ~13 MB executable with
 
 ---
 
+## Install or move to another PC
+
+There is no installer. Copy these into one folder:
+
+| File | Needed |
+|---|---|
+| `dgbminergpu.exe` | yes: the miner (no DLLs, everything is linked in) |
+| `dgbminergpu-gui.exe` | for the desktop app; finds the miner in the same folder |
+| `gpu-bench.ps1` | for benchmarks and the selftest report |
+| `dgbminergpu.map` | no: only to read a crash address |
+
+- **NVIDIA driver** R525 or newer (R575+ recommended); see
+  [docs/DRIVERS.md](docs/DRIVERS.md). Run `dgbminergpu.exe --selftest` once
+  on the new PC.
+- **Windows Defender** often flags any crypto miner as "potentially unwanted"
+  (`PUA:Win32/CoinMiner`) and quarantines it. If the exe disappears, restore
+  it from Protection history and add an exclusion for the folder.
+- **SmartScreen:** the exes are not code-signed, so the first start may say
+  "Windows protected your PC". Choose *More info*, then *Run anyway*.
+- **Scripts:** if PowerShell blocks `gpu-bench.ps1`, run it with
+  `powershell -ExecutionPolicy Bypass -File gpu-bench.ps1`.
+- **Settings stay with the Windows user, not the exe.** The app keeps them in
+  `%APPDATA%\org.dgbminergpu.gui\settings.json`; copy that file to keep
+  them, or enter wallet and pool again.
+- **Power limit** (`nvidia-smi -pl`) is per PC and resets at every reboot.
+- **First odo start** on a GPU takes a few seconds more: the driver compiles
+  that epoch's kernels and the miner times them (`odo kernel ...` in the log).
+
+**Upgrading from 1.x:** the app is now `dgbminergpu-gui.exe` (delete the old
+`dgbminer-gui.exe` and update shortcuts), and a config file named
+`cpuminer-conf.json` must be renamed to `dgbminergpu.json` (the miner reads
+`%APPDATA%\dgbminergpu\dgbminergpu.json`, then `dgbminergpu.json` beside
+the exe). App settings carry over.
+
 ## Mining
 
 The miner connects to **stratum pools only**. Solo mining against a local
@@ -66,7 +104,7 @@ DigiByte node (getblocktemplate / getwork) is not supported.
 [DigiHash](https://digihash.digibyte.io/getting_started), on the port with the
 lowest starting difficulty, the one meant for a single rig:
 
-| Algo | Pool | Starting difficulty | Pool fee |
+| Algo | Pool | Starting difficulty | DigiHash pool fee |
 |---|---|---:|---:|
 | sha256d | `digihash.digibyte.io:3008` | 25000 | 10% |
 | scrypt | `digihash.digibyte.io:3009` | 8192 | 10% |
@@ -74,7 +112,9 @@ lowest starting difficulty, the one meant for a single rig:
 | qubit | `digihash.digibyte.io:3012` | 0.01 | 10% |
 | odo | `digihash.digibyte.io:3013` | 0.01 | 9.5% |
 
-The pool then adjusts the difficulty. Payouts are automatic from 25 DGB; see
+These fees are DigiHash's pool fees, taken by the pool from its payouts.
+dgbminergpu itself takes no fee, on DigiHash or any other pool. The pool then
+adjusts the difficulty. Payouts are automatic from 25 DGB; see
 your stats at `digihash.digibyte.io/workers/YOUR-ADDRESS`. On sha256d a GPU is
 slow against a pool sized for ASICs: at difficulty 25000 an RTX 4090 (about
 9 GH/s) finds a share about every 3 hours. Mine odo, qubit or skein on GPUs.

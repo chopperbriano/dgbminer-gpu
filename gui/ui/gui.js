@@ -74,7 +74,7 @@ function fmtUp(s) {
 const FIELDS = [
   ["algo", "Algorithm", null, "select"],
   ["address", "Wallet", "Your DigiByte address. Add .name to name this rig, e.g. dgb1q….rig1", "text"],
-  ["pools", "Pool", "Filled in with DigiHash (digihash.digibyte.io, fee 10%, odo 9.5%) for the chosen algorithm. Or your own host:port or stratum+ssl://host:port; backups after commas.", "text"],
+  ["pools", "Pool", "Filled in with the DigiHash pool (digihash.digibyte.io) for the chosen algorithm. DigiHash keeps a 10% pool fee (odo 9.5%); this miner takes no fee. Or your own host:port or stratum+ssl://host:port; backups after commas.", "text"],
   ["password", "Pool password", "Usually leave empty (sends x).", "text"],
   ["devices", "GPUs", "Empty = all GPUs. Or device numbers, e.g. 0,2", "text"],
   ["intensity", "Intensity", "Empty = auto (recommended). Or N, or one N per GPU.", "text"],

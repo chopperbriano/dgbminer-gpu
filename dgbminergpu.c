@@ -3298,8 +3298,9 @@ static void apply_simple_mode( void )
          pool_add_as_primary = 1;
          parse_arg( 'o', (char*)url );
          pool_add_as_primary = 0;
-         applog( LOG_INFO, "No pool given: using DigiHash %s (pool fee %s). "
-                 "Give a POOL to use another.", url, fee );
+         applog( LOG_INFO, "No pool given: using the DigiHash pool, %s", url );
+         applog( LOG_INFO, "DigiHash keeps a %s pool fee. dgbminergpu itself takes "
+                 "no fee. Give a POOL to use another pool.", fee );
       }
    }
    if ( !short_url )
