@@ -210,6 +210,11 @@ function renderStatus() {
     badge = dot("good", "✓", "Miner running");
     parts.push("up " + fmtUp(st.uptime));
     if (st.restarts) parts.push(`restarted ${st.restarts}×`);
+  } else if (st.state === "attached") {
+    // a miner started from a command prompt: shown read-only, Stop ends it
+    badge = dot("good", "✓", "Miner running (started outside the app)");
+    parts.push(`pid ${st.pid ?? "?"}`);
+    parts.push("pause and pool changes need a miner started here");
   } else if (st.state === "waiting") {
     badge = dot("critical", "✕", "Miner stopped");
     parts.push(`restarting in ${st.retry_in ?? 0} s`);
@@ -235,7 +240,7 @@ function renderStatus() {
 async function poll() {
   try { state = await invoke("get_state"); } catch (e) { return; }
   renderStatus();
-  const running = state.status.state === "running";
+  const running = state.status.state === "running" || state.status.state === "attached";
   // controls turn on once the new miner answers /1/config
   if (running && !lastRunning && typeof window.refreshConfig === "function")
     [1500, 5000].forEach(t => setTimeout(() => window.refreshConfig(), t));

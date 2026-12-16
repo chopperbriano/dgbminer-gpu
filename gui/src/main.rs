@@ -94,6 +94,9 @@ struct Inner {
     error: Option<String>,
     log: VecDeque<String>,
     seq: u64, // number of lines ever logged; log holds the last LOG_CAP
+    // A miner this app did not start (e.g. from a command prompt) that
+    // answers on its status API: (port, pid). Shown read-only; Stop ends it.
+    attached: Option<(u16, u32)>,
 }
 
 struct App {
@@ -349,8 +352,13 @@ fn kill(g: &mut Inner) {
 
 // Watches the child: notices exits, schedules restarts with backoff.
 fn supervisor(app: Arc<App>) {
+    let mut tick: u32 = 0;
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(500));
+        tick = tick.wrapping_add(1);
+        if tick % 4 == 0 {
+            probe_outside_miner(&app);
+        }
         let mut g = app.lock();
         let exited = match g.child.as_mut().map(|c| c.try_wait()) {
             Some(Ok(Some(st))) => Some(st),
@@ -421,10 +429,12 @@ fn status(g: &Inner) -> Status {
             "running"
         } else if g.want {
             "waiting"
+        } else if g.attached.is_some() {
+            "attached"
         } else {
             "stopped"
         },
-        pid: g.child.as_ref().map(Child::id),
+        pid: g.child.as_ref().map(Child::id).or(g.attached.map(|(_, pid)| pid)),
         uptime: g.started.map_or(0, |t| t.elapsed().as_secs()),
         restarts: g.restarts,
         retry_in: g.retry_at.map(|t| t.saturating_duration_since(now).as_secs()),
@@ -467,6 +477,12 @@ fn start(app: State<'_, Arc<App>>) -> Result<(), String> {
     if g.child.is_some() {
         return Ok(());
     }
+    if let Some((port, pid)) = g.attached {
+        return Err(format!(
+            "a miner started outside this app is already running (pid {pid}, status on port {port}); \
+             stop it first"
+        ));
+    }
     g.retry_at = None;
     g.backoff = 0;
     g.restarts = 0;
@@ -488,6 +504,16 @@ fn start(app: State<'_, Arc<App>>) -> Result<(), String> {
 fn stop(app: State<'_, Arc<App>>) {
     let mut g = app.lock();
     g.want = false;
+    if g.child.is_none() {
+        if let Some((_, pid)) = g.attached.take() {
+            let msg = match end_process(pid) {
+                Ok(()) => format!("stopped the miner started outside the app (pid {pid})"),
+                Err(e) => format!("could not stop pid {pid}: {e}"),
+            };
+            gui_log(&mut g, &msg);
+            return;
+        }
+    }
     kill(&mut g);
 }
 
@@ -505,36 +531,18 @@ fn log_since(app: State<'_, Arc<App>>, seq: u64) -> LogOut {
     LogOut { next: g.seq, lines: g.log.iter().skip((from - first) as usize).cloned().collect() }
 }
 
-// The page's fetch("/1/...") lands here. Only the miner's own API on
-// loopback, only GET/POST under /1/; the token is added here so the page
-// never needs it.
-#[tauri::command(async)]
-fn api(app: State<'_, Arc<App>>, method: String, path: String, body: Option<String>) -> Result<(u16, String), String> {
-    if method != "GET" && method != "POST" {
-        return Err("method not allowed".into());
-    }
-    if !path.starts_with("/1/") || path.len() > 256 || path.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("path not allowed".into());
-    }
-    let port = {
-        let g = app.lock();
-        if g.child.is_none() {
-            return Err("miner not running".into());
-        }
-        g.port
-    };
-    let body = body.unwrap_or_default();
-    if body.len() > 4096 {
-        return Err("request too large".into());
-    }
+// One HTTP/1.0 request to the miner's API on loopback.
+fn http(port: u16, method: &str, path: &str, body: &str, token: Option<&str>, timeout: Duration)
+    -> Result<(u16, String), String> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(1000)).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(Duration::from_secs(5))).ok();
-    s.set_write_timeout(Some(Duration::from_secs(5))).ok();
+    let mut s = TcpStream::connect_timeout(&addr, timeout.min(Duration::from_millis(1000)))
+        .map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(timeout)).ok();
+    s.set_write_timeout(Some(timeout)).ok();
+    let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
     let req = format!(
-        "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\n\
+        "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n{auth}\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        app.token,
         body.len()
     );
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
@@ -548,6 +556,97 @@ fn api(app: State<'_, Arc<App>>, method: String, path: String, body: Option<Stri
         .and_then(|c| c.parse::<u16>().ok())
         .ok_or("bad response from miner")?;
     Ok((code, rest.to_string()))
+}
+
+// pid of a dgbminergpu answering /1/summary on this port, if any.
+fn probe_port(port: u16) -> Option<u32> {
+    let (code, body) = http(port, "GET", "/1/summary", "", None, Duration::from_millis(800)).ok()?;
+    if code != 200 {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(&body).ok()?;
+    v.get("version")?;
+    Some(v.get("pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32)
+}
+
+// While this app runs no miner of its own, look for one started elsewhere
+// (a command prompt, a script) on the settings' API port or the miner's
+// default status port 4048, so the window can show it.
+fn probe_outside_miner(app: &Arc<App>) {
+    let ports = {
+        let g = app.lock();
+        if g.child.is_some() || g.want {
+            return;
+        }
+        let mut p = vec![g.settings.api_port];
+        if g.settings.api_port != 4048 {
+            p.push(4048);
+        }
+        p
+    };
+    let found = ports.into_iter().find_map(|port| probe_port(port).map(|pid| (port, pid)));
+    let mut g = app.lock();
+    if g.child.is_some() || g.want || g.attached == found {
+        return;
+    }
+    let msg = match found {
+        Some((port, pid)) => format!("found a miner started outside the app (pid {pid}, port {port}); showing it"),
+        None => "the miner started outside the app is gone".to_string(),
+    };
+    g.attached = found;
+    gui_log(&mut g, &msg);
+}
+
+#[cfg(windows)]
+fn end_process(pid: u32) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    if pid == 0 {
+        return Err("the miner did not report its pid".into());
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if h.is_null() {
+            return Err("no access to the process".into());
+        }
+        let ok = TerminateProcess(h, 0);
+        CloseHandle(h);
+        if ok == 0 { Err("TerminateProcess failed".into()) } else { Ok(()) }
+    }
+}
+
+#[cfg(not(windows))]
+fn end_process(_pid: u32) -> Result<(), String> {
+    Err("not supported on this platform".into())
+}
+
+// The page's fetch("/1/...") lands here. Only the miner's own API on
+// loopback, only GET/POST under /1/; the token is added here so the page
+// never needs it. For a miner started outside the app there is no token:
+// it answers reads, and refuses changes.
+#[tauri::command(async)]
+fn api(app: State<'_, Arc<App>>, method: String, path: String, body: Option<String>) -> Result<(u16, String), String> {
+    if method != "GET" && method != "POST" {
+        return Err("method not allowed".into());
+    }
+    if !path.starts_with("/1/") || path.len() > 256 || path.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("path not allowed".into());
+    }
+    let (port, own) = {
+        let g = app.lock();
+        if g.child.is_some() {
+            (g.port, true)
+        } else if let Some((port, _)) = g.attached {
+            (port, false)
+        } else {
+            return Err("miner not running".into());
+        }
+    };
+    let body = body.unwrap_or_default();
+    if body.len() > 4096 {
+        return Err("request too large".into());
+    }
+    http(port, &method, &path, &body, if own { Some(app.token.as_str()) } else { None }, Duration::from_secs(5))
 }
 
 // ------------------------------------------------------------------- main
@@ -588,6 +687,7 @@ fn main() {
                     error: None,
                     log: VecDeque::new(),
                     seq: 0,
+                    attached: None,
                 }),
                 token: session_token(),
                 settings_path,
@@ -605,6 +705,7 @@ fn main() {
                 }
             }
             app.manage(state);
+            fit_window(app);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![get_state, save_settings, start, stop, log_since, api])
@@ -619,6 +720,22 @@ fn main() {
                 }
             }
         });
+}
+
+// The window opens at 1180x880; on a small or scaled screen (1080p at 150%
+// leaves about 1280x690 usable) that runs off the bottom, taking the resize
+// border with it. Shrink it to the monitor's work area and center it.
+fn fit_window(app: &tauri::App) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    let Ok(Some(m)) = w.current_monitor() else { return };
+    let area = *m.work_area();
+    let Ok(size) = w.outer_size() else { return };
+    let max_w = area.size.width.saturating_sub(area.size.width / 20);
+    let max_h = area.size.height.saturating_sub(area.size.height / 20);
+    if size.width > max_w || size.height > max_h {
+        let _ = w.set_size(tauri::PhysicalSize::new(size.width.min(max_w), size.height.min(max_h)));
+    }
+    let _ = w.center();
 }
 
 // ------------------------------------------------------------- job object

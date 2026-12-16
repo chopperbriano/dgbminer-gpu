@@ -61,6 +61,7 @@ There is no installer. Copy these into one folder:
 | `dgbminergpu.exe` | yes: the miner (no DLLs, everything is linked in) |
 | `dgbminergpu-gui.exe` | for the desktop app; finds the miner in the same folder |
 | `gpu-bench.ps1` | for benchmarks and the selftest report |
+| `pool-test.ps1` | to check each algo on a real pool (accepted shares) |
 | `dgbminergpu.map` | no: only to read a crash address |
 
 - **NVIDIA driver** R525 or newer (R575+ recommended); see
@@ -189,6 +190,15 @@ ships with Windows 10/11) that runs the miner for you:
 - If the miner stops (crash, driver reset) it is restarted after 5 s, then
   10, 20 ... 60 s while it keeps failing. Closing the app, or the app
   crashing, also stops the miner.
+- **A miner started from a command prompt** shows up in the app too: a miner
+  run without `-b` serves read-only status on `127.0.0.1:4048` (`--no-api`
+  turns that off), and the app, while it runs no miner of its own, checks
+  that port every 2 s. It then shows that miner's dashboard ("started outside
+  the app"); **Stop** ends it, and **Start** is off so two miners never share
+  the GPUs. Pause and pool switching need the API token, so they work only
+  for a miner the app started.
+- The window opens at most as large as the screen's work area and can be
+  resized and maximized.
 
 Build it with Rust (`cargo`) installed:
 
@@ -245,6 +255,18 @@ has a `DGB_*` switch (about 12 minutes), and writes
 hashrate / power / hash-per-watt table per GPU, and what each GPU picked at
 startup. `-Quick` skips the variants, `-Full` adds every forced scrypt
 gap/layout and qubit AES layout, `-Devices 0,2` limits the GPUs.
+
+### Check every algo on a real pool
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\pool-test.ps1 -Address dgb1qYOURADDRESS
+```
+
+Mines odo, qubit, skein and scrypt for 3 minutes each on the default pool
+(`-Algos`, `-Minutes`, `-Pool` to change that) and writes
+`pool-test-<date>.md` with accepted and rejected shares per algo. sha256d is
+left out by default: on DigiHash a GPU finds a sha256d share only every few
+hours.
 
 ### Verify a new build on your GPUs
 

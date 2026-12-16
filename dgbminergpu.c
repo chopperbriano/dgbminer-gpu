@@ -181,6 +181,11 @@ double opt_max_rate = 0.0;
 
 // API
 static BOOL  opt_api_enabled = FALSE;
+static BOOL  opt_no_api = FALSE;
+// Set when the API runs only because no -b was given: read-only status on
+// 127.0.0.1:4048 so the desktop app can find a miner started from a command
+// prompt. api.c tries the port once (exclusively) and skips it if taken.
+BOOL opt_api_default = FALSE;
 char *opt_api_allow = NULL;
 int opt_api_listen = 0;
 int opt_api_remote = 0;
@@ -2681,6 +2686,9 @@ void parse_arg(int key, char *arg )
 		free( opt_api_token );
 		opt_api_token = ( arg && *arg ) ? strdup( arg ) : NULL;
 		break;
+	case 1111: // no-api
+		opt_no_api = TRUE;
+		break;
 	case 1110: // paused
 		miner_set_paused( -1, 1 );
 		break;
@@ -4480,6 +4488,13 @@ int main(int argc, char *argv[])
 			tq_push(thr_info[stratum_thr_id].q, strdup(rpc_url));
 	}
 
+	if ( !opt_api_enabled && !opt_no_api && !opt_benchmark )
+	{
+		opt_api_enabled = TRUE;
+		opt_api_default = TRUE;
+		opt_api_allow   = (char*)default_api_allow;
+		opt_api_listen  = default_api_listen;
+	}
 	if ( opt_api_enabled )
    {
       if ( opt_debug )
@@ -4498,7 +4513,7 @@ int main(int argc, char *argv[])
 			applog( LOG_ERR, "API thread create failed" );
 			return 1;
 		}
-      if ( !opt_quiet )
+      if ( !opt_quiet && !opt_api_default )
          applog( LOG_INFO,"API listening to %s:%d", opt_api_allow,
                                                      opt_api_listen );
    }

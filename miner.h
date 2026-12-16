@@ -706,6 +706,9 @@ All options:\n\
   -a, --algo=ALGO       odo, qubit, skein, scrypt or sha256d\n\
   -c, --config=FILE     read options from a JSON file (keys = long option names)\n\
   -b, --api-bind=[IP:]PORT  JSON API: GET /1/summary, /1/config (default IP 127.0.0.1)\n\
+                        without -b: read-only on 127.0.0.1:4048 if that port is free,\n\
+                        so the desktop app can show a miner started here\n\
+      --no-api          no API at all\n\
       --api-remote      allow the old text API commands that change settings\n\
       --api-token=T     allow POST /1/pause, /1/resume and /1/pool with the header\n\
                         Authorization: Bearer T (writes are off without it)\n\
@@ -776,6 +779,7 @@ static struct option const options[] = {
         { "dry-run", 0, NULL, 1107 },
         { "help-all", 0, NULL, 1108 },
         { "api-token", 1, NULL, 1109 },
+        { "no-api", 0, NULL, 1111 },
         { "paused", 0, NULL, 1110 },
         { "version", 0, NULL, 'V' },
         { 0, 0, 0, 0 }

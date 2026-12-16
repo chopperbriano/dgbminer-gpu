@@ -282,6 +282,7 @@ extern struct stratum_ctx stratum;
 extern int pool_index(void);
 extern int pool_total(void);
 extern char *opt_api_token;
+extern BOOL opt_api_default;
 extern char *rpc_user;
 
 // Append s as a JSON string literal (quoted and escaped).
@@ -317,6 +318,7 @@ static void json_summary(char *out, size_t outlen)
 
 	JAPPEND("{\"version\":");
 	p = json_str(p, end, PACKAGE_VERSION);
+	JAPPEND(",\"pid\":%lu", (unsigned long)GetCurrentProcessId());
 	JAPPEND(",\"algo\":");
 	p = json_str(p, end, algo);
 	int npaused = 0;
@@ -934,8 +936,26 @@ static void api()
 	// in TIME_WAIT will fail until the timeout - so we leave the options alone
 #endif
 
+#ifdef WIN32
+	// The default status API (no -b): take the port exclusively, so a second
+	// miner cannot listen on it too, and try only once.
+	if (opt_api_default) {
+		BOOL excl = TRUE;
+		setsockopt(*apisock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&excl, sizeof(excl));
+	}
+#endif
+	if (opt_api_default) {
+		if (bind(*apisock, (struct sockaddr *)(&serv), sizeof(serv)) < 0) {
+			applog(LOG_INFO, "Status API off: port %d is in use (another miner?)", port);
+			CLOSESOCKET(*apisock);
+			free(apisock);
+			return;
+		}
+		applog(LOG_INFO, "Status API (read-only): http://127.0.0.1:%d/1/summary", port);
+	}
+
 	// try for 1 minute ... in case the old one hasn't completely gone yet
-	bound = 0;
+	bound = opt_api_default;
 	bindstart = time(NULL);
 	while (bound == 0) {
 		if (bind(*apisock, (struct sockaddr *)(&serv), sizeof(serv)) < 0) {
