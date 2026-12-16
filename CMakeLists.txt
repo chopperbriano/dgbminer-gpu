@@ -191,6 +191,10 @@ add_custom_command(
     VERBATIM)
 list(APPEND DGB_SOURCES ${_dash_c})
 
+# The resource script embeds the icon; rebuild it when the icon changes
+# (the resource compiler's own dependency scan misses the .ico).
+set_source_files_properties(res/dgbminergpu.rc PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/dgbminergpu.ico")
 add_executable(dgbminergpu ${DGB_SOURCES})
 set_target_properties(dgbminergpu PROPERTIES OUTPUT_NAME "dgbminer-gpu")   # DGBMiner GPU
 
