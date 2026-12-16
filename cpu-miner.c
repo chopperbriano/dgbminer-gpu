@@ -2586,6 +2586,14 @@ void dgb_selftest_step(const char *step)
 	st_begin(b);
 }
 
+// Same, without a line: the watchdog still names the step if it hangs.
+void dgb_selftest_mark(const char *step)
+{
+	if (!dgb_selftest_active) return;
+	st_step = step;
+	st_since = GetTickCount64();
+}
+
 void parse_arg(int key, char *arg )
 {
 	char *p;

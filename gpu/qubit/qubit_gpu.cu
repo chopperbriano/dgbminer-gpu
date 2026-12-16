@@ -59,11 +59,11 @@ static int       g_aes[MAX_GPUS];                // fast path AES layout, see be
 // --selftest hooks (cpu-miner.c): name each kernel and wait for it, so a
 // kernel that never finishes is reported by name.
 extern "C" int dgb_selftest_active;
-extern "C" void dgb_selftest_step(const char *step);
+extern "C" void dgb_selftest_mark(const char *step);
 static void st_kernel(const char *name)
 {
     if (!dgb_selftest_active) return;
-    dgb_selftest_step(name);
+    dgb_selftest_mark(name);
     cudaError_t e = cudaDeviceSynchronize();
     if (e != cudaSuccess) fprintf(stdout, "  %s: %s\n", name, cudaGetErrorString(e));
 }
