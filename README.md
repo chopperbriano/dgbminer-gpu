@@ -404,4 +404,10 @@ project; some CUDA kernels started from ccminer (tpruvot and contributors).
 The GPL requires keeping these credits and the copyright notices in the source
 files.
 
+The icon and the dashboard logo use the DigiByte logo from
+[DigiByte Core](https://github.com/DigiByte-Core/digibyte) (MIT licence,
+copyright DigiByte Developers); the icon adds a GPU badge. DGBMiner GPU is a
+community miner for DigiByte, not a DigiByte Foundation or DigiByte Core
+product.
+
 

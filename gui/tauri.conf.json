@@ -8,7 +8,8 @@
     "withGlobalTauri": true,
     "windows": [
       { "label": "main", "title": "DGBMiner GPU", "width": 1180, "height": 880, "minWidth": 520, "minHeight": 420,
-        "resizable": true, "maximizable": true, "center": true, "zoomHotkeysEnabled": true }
+        "resizable": true, "maximizable": true, "center": true, "zoomHotkeysEnabled": true,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu --disable-gpu-compositing" }
     ],
     "security": {
       "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost",

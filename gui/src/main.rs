@@ -468,19 +468,21 @@ fn status(g: &Inner) -> Status {
     }
 }
 
-#[tauri::command]
-fn get_state(app: State<'_, Arc<App>>) -> StateOut {
+// Every command runs off the window's thread ((async)), so a slow miner or a
+// held lock can never freeze the window (resize, repaint).
+#[tauri::command(async)]
+fn get_state(app: State<'_, Arc<App>>) -> Result<StateOut, String> {
     let g = app.lock();
-    StateOut {
+    Ok(StateOut {
         settings: g.settings.clone(),
         status: status(&g),
         algos: ALGOS,
         default_pools: DEFAULT_POOLS,
         settings_file: app.settings_path.display().to_string(),
-    }
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Result<(), String> {
     let mut s = settings;
     for f in [&mut s.algo, &mut s.address, &mut s.pools, &mut s.devices, &mut s.intensity, &mut s.miner_path] {
@@ -493,7 +495,7 @@ fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Result<(), Str
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn start(app: State<'_, Arc<App>>) -> Result<(), String> {
     let a = app.inner().clone();
     let mut g = a.lock();
@@ -523,8 +525,8 @@ fn start(app: State<'_, Arc<App>>) -> Result<(), String> {
     }
 }
 
-#[tauri::command]
-fn stop(app: State<'_, Arc<App>>) {
+#[tauri::command(async)]
+fn stop(app: State<'_, Arc<App>>) -> Result<(), String> {
     let mut g = app.lock();
     g.want = false;
     if g.child.is_none() {
@@ -534,10 +536,11 @@ fn stop(app: State<'_, Arc<App>>) {
                 Err(e) => format!("could not stop pid {pid}: {e}"),
             };
             gui_log(&mut g, &msg);
-            return;
+            return Ok(());
         }
     }
     kill(&mut g);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -546,12 +549,12 @@ struct LogOut {
     lines: Vec<String>,
 }
 
-#[tauri::command]
-fn log_since(app: State<'_, Arc<App>>, seq: u64) -> LogOut {
+#[tauri::command(async)]
+fn log_since(app: State<'_, Arc<App>>, seq: u64) -> Result<LogOut, String> {
     let g = app.lock();
     let first = g.seq - g.log.len() as u64;
     let from = seq.clamp(first, g.seq);
-    LogOut { next: g.seq, lines: g.log.iter().skip((from - first) as usize).cloned().collect() }
+    Ok(LogOut { next: g.seq, lines: g.log.iter().skip((from - first) as usize).cloned().collect() })
 }
 
 // One HTTP/1.0 request to the miner's API on loopback.
@@ -646,7 +649,7 @@ fn end_process(_pid: u32) -> Result<(), String> {
 // The dashboard's link to the pool's stats page for this wallet. Only that
 // site, and only a plain address in the path, so the page cannot open
 // anything else on this machine.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_url(url: String) -> Result<(), String> {
     const SITE: &str = "https://digihash.digibyte.io/workers/";
     let rest = url.strip_prefix(SITE).ok_or("only the pool's stats page can be opened")?;
