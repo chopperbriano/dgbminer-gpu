@@ -55,6 +55,12 @@ extern "C" int gpu_enumerate_devices(int *count)
     int n = 0;
     cudaError_t err = cudaGetDeviceCount(&n);
     if (err != cudaSuccess) {
+        // No GPU, or no NVIDIA driver at all, is not an error: CPU mining.
+        int drv = 0;
+        cudaDriverGetVersion(&drv);
+        cudaGetLastError();
+        if (err == cudaErrorNoDevice || (err == cudaErrorInsufficientDriver && drv == 0))
+            return -1;
         snprintf(g_enum_err, sizeof(g_enum_err), "%s (%s)",
                  cudaGetErrorName(err), cudaGetErrorString(err));
         return -1;

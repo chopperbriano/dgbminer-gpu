@@ -2923,8 +2923,17 @@ void parse_arg(int key, char *arg )
 			        drv / 1000, drv % 1000 / 10, rt / 1000, rt % 1000 / 10, ml ? ml : "default (lazy)");
 		}
 		ccminer_compat_sync(0, 0, 0, 1, 0);   // device_map for ccminer kernels
-		if (ngpu == 0)
-			fprintf(stdout, "--- no usable CUDA device: device checks skipped ---\n");
+		if (ngpu == 0) {
+			// CUDA failing to start is a failure; a PC without an NVIDIA
+			// GPU (or --no-gpu) only skips the device checks.
+			const char *why = gpu_enumerate_error();
+			if (*why) {
+				fprintf(stdout, "--- CUDA failed to start: %s ---\n"
+				        "  If a GPU crashed earlier, restart the PC. Otherwise reinstall the NVIDIA driver.\n", why);
+				failures++;
+			} else
+				fprintf(stdout, "--- no usable CUDA device: device checks skipped ---\n");
+		}
 		for (int k = 0; k < ngpu; k++) {
 			char name[128] = "?";
 			int smaj = 0, smin = 0, mem = 0;
@@ -4100,12 +4109,12 @@ int main(int argc, char *argv[])
 			dgb_cuda_self_test();
 		} else {
 			const char *why = gpu_enumerate_error();
-			if (*why)
-				// A GPU that crashed (driver reset, fell off the bus) can
-				// leave CUDA unusable for every new process until a restart.
-				applog(LOG_ERR, "No usable CUDA device: %s. Mining on the CPU instead. "
-				       "If a GPU crashed, check Event Viewer (System, nvlddmkm) "
-				       "and restart the PC.", why);
+			// A GPU that crashed (driver reset, fell off the bus) can
+			// leave CUDA unusable for every new process until a restart.
+			if (*why) {
+				applog(LOG_ERR, "CUDA failed to start: %s", why);
+				applog(LOG_ERR, "Mining on the CPU instead. If a GPU crashed, restart the PC.");
+			}
 			else
 				applog(LOG_INFO, "No CUDA devices detected, running CPU path.");
 		}

@@ -187,7 +187,7 @@ foreach ($r in $runs) {
 
   if ($samples.Count -eq 0) {   # no GPU rows (CPU run, or the miner never came up)
     $avg = ($totals | Measure-Object -Average).Average
-    $nocuda = @($lines | Where-Object { $_ -match "No usable CUDA device|No CUDA devices detected" }).Count -gt 0
+    $nocuda = @($lines | Where-Object { $_ -match "CUDA failed to start|No CUDA devices detected" }).Count -gt 0
     [void]$rows.Add(@($r.algo, $r.label, $(if ($nocuda) { "CPU fallback (no GPU)" } else { "total (no GPU data)" }),
       $(if ($avg) { Format-Hash $avg } else { "no data" }), "-", "-", "-", "-", "-", "-"))
     if ($nocuda) {
