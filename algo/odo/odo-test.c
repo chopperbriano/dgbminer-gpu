@@ -142,41 +142,51 @@ int dgb_odo_selftest_device(int thr, int dev)
     dgb_odo_gpu_set_tables(thr, &tables_a);
     dgb_odo_gpu_set_header(thr, hdr);
 
-    int dev_ok = 1;
-    for (uint32_t nonce = 0; nonce < 4; nonce++) {
-        uint32_t h[20], cpu_h[8], gpu_h[8];
-        memcpy(h, hdr, sizeof(h));
-        h[19] = odo_t_swab(nonce * 0x01010101u + 7);
-        odo_hash_80_cpu(key, h, cpu_h);
-        if (dgb_odo_gpu_hash_one(thr, nonce * 0x01010101u + 7, gpu_h) != 0 ||
-            memcmp(cpu_h, gpu_h, sizeof(cpu_h)) != 0) {
-            dev_ok = 0;
-            print_hash("cpu:", cpu_h);
-            print_hash("gpu:", gpu_h);
-        }
-    }
-    fprintf(stdout, "  odo:     device hash vs CPU: %s\n", dev_ok ? "OK" : "FAIL");
-    failures += !dev_ok;
-
     // Easy target: about 1 hit per 4096 nonces.
     uint32_t target[8];
     for (int i = 0; i < 7; i++) target[i] = 0xffffffffu;
     target[7] = 0x000fffffu;
     dgb_odo_gpu_set_target(thr, target);
-    uint32_t found[8];
-    int nf = dgb_odo_gpu_scan(thr, 1u << 16, 1000u, found, 8);
-    int good = 0;
-    for (int k = 0; k < nf; k++) {
-        uint32_t h[20], vh[8];
-        memcpy(h, hdr, sizeof(h));
-        h[19] = odo_t_swab(found[k]);
-        odo_hash_80_cpu(key, h, vh);
-        good += hash_le_target(vh, target);
+
+    // Every kernel the miner may pick: generic, and the per-epoch ones the
+    // driver compiled for this key.
+    static const char *const name[3] = { "generic ", "epoch   ", "epoch-mh" };
+    for (int kind = 0; kind < 3; kind++) {
+        if (!dgb_odo_gpu_kind_available(thr, kind)) {
+            fprintf(stdout, "  odo/%s: not built (the driver could not compile it)\n",
+                    name[kind]);
+            continue;
+        }
+        dgb_odo_gpu_spec_enable(thr, kind);
+        int dev_ok = 1;
+        for (uint32_t nonce = 0; nonce < 4; nonce++) {
+            uint32_t h[20], cpu_h[8], gpu_h[8];
+            memcpy(h, hdr, sizeof(h));
+            h[19] = odo_t_swab(nonce * 0x01010101u + 7);
+            odo_hash_80_cpu(key, h, cpu_h);
+            if (dgb_odo_gpu_hash_one(thr, nonce * 0x01010101u + 7, gpu_h) != 0 ||
+                memcmp(cpu_h, gpu_h, sizeof(cpu_h)) != 0) {
+                dev_ok = 0;
+                print_hash("cpu:", cpu_h);
+                print_hash("gpu:", gpu_h);
+            }
+        }
+        uint32_t found[8];
+        int nf = dgb_odo_gpu_scan(thr, 1u << 16, 1000u, found, 8);
+        int good = 0;
+        for (int k = 0; k < nf; k++) {
+            uint32_t h[20], vh[8];
+            memcpy(h, hdr, sizeof(h));
+            h[19] = odo_t_swab(found[k]);
+            odo_hash_80_cpu(key, h, vh);
+            good += hash_le_target(vh, target);
+        }
+        const int scan_ok = nf > 0 && good == nf;
+        fprintf(stdout, "  odo/%s: device hash vs CPU %s, mining kernel: %d nonces returned, "
+                "%d pass CPU check  %s\n", name[kind], dev_ok ? "OK" : "FAIL", nf, good,
+                dev_ok && scan_ok ? "OK" : "FAIL");
+        failures += !(dev_ok && scan_ok);
     }
-    int scan_ok = nf > 0 && good == nf;
-    fprintf(stdout, "  odo:     mining kernel: %d nonces returned, %d pass CPU check  %s\n",
-            nf, good, scan_ok ? "OK" : "FAIL");
-    failures += !scan_ok;
     dgb_odo_gpu_free(thr);
     return failures;
 }

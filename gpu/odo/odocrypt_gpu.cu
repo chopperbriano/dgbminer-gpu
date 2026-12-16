@@ -150,6 +150,37 @@ ODO_HD uint64_t odo_rotl64(uint64_t x, uint32_t r)
     return ((uint64_t)nhi << 32) | nlo;
 }
 
+// (a & ~m) | (b & m): take the bits of b where m is set, else those of a.
+// On the GPU this is written as one lop3 (lookup 0xB8 for inputs a, m, b).
+// Plain C lets ptxas split it into two LOP3s when m is an immediate (the
+// per-epoch kernel: m and ~m are two different immediates, and LOP3 takes
+// only one), which doubled the pbox cost there.
+ODO_HD uint32_t odo_mux(uint32_t a, uint32_t b, uint32_t m)
+{
+#ifdef __CUDA_ARCH__
+    uint32_t d;
+    asm("lop3.b32 %0, %1, %2, %3, 0xB8;" : "=r"(d) : "r"(a), "r"(m), "r"(b));
+    return d;
+#else
+    return (a & ~m) | (b & m);
+#endif
+}
+
+// a * k + b on the multiply-add pipe. The odo round is limited by the
+// integer ALU pipe (LOP3, SHF), while the IMAD pipe is mostly idle, so
+// joining the S-box outputs (fields that do not overlap) with mad instead of
+// shift+or moves that work off the busy pipe.
+ODO_HD uint32_t odo_mad(uint32_t a, uint32_t k, uint32_t b)
+{
+#ifdef __CUDA_ARCH__
+    uint32_t d;
+    asm("mad.lo.u32 %0, %1, %2, %3;" : "=r"(d) : "r"(a), "r"(k), "r"(b));
+    return d;
+#else
+    return a * k + b;
+#endif
+}
+
 ODO_HD uint32_t odo_rotl32(uint32_t x, uint32_t r)
 {
     return odo_fsl(x, x, r);
@@ -175,9 +206,11 @@ ODO_HD void odo_apply_pbox(uint64_t s[ODO_STATE_SIZE], const int p)
         #pragma unroll
         for (int i = 0; i < ODO_STATE_SIZE / 2; i++) {
             const uint64_t m = ODO_MASK(p, sub, i);
-            const uint64_t a = s[2*i], b = s[2*i+1];
-            s[2*i]   = (a & ~m) | (b & m);
-            s[2*i+1] = (b & ~m) | (a & m);
+            const uint32_t mlo = (uint32_t)m, mhi = (uint32_t)(m >> 32);
+            const uint32_t alo = (uint32_t)s[2*i],   ahi = (uint32_t)(s[2*i] >> 32);
+            const uint32_t blo = (uint32_t)s[2*i+1], bhi = (uint32_t)(s[2*i+1] >> 32);
+            s[2*i]   = ((uint64_t)odo_mux(ahi, bhi, mhi) << 32) | odo_mux(alo, blo, mlo);
+            s[2*i+1] = ((uint64_t)odo_mux(bhi, ahi, mhi) << 32) | odo_mux(blo, alo, mlo);
         }
         if (sub == ODO_SUBROUNDS - 1) break;
 
@@ -197,6 +230,13 @@ ODO_HD void odo_apply_pbox(uint64_t s[ODO_STATE_SIZE], const int p)
 
 // 40 small (6-bit) and 10 large (10-bit) sboxes. Word i uses small sboxes
 // 4i..4i+3 at bit offsets 0,16,32,48 and large sbox i at 6,22,38,54.
+//
+// MH (GPU only): extract the table indices with mul.hi by 2^(32-s) (= >> s)
+// instead of shifts, which moves 80 instructions a round from the busy
+// integer ALU pipe to the multiply pipe. That pays on GPUs with a full-rate
+// 32-bit IMAD (Volta and newer) and costs on Maxwell/Pascal, so both are
+// built into the per-epoch kernel and timed (odo_gpu_hash_80 / _mh).
+template <bool MH>
 ODO_HD void odo_apply_sboxes(uint64_t s[ODO_STATE_SIZE],
                              const uint8_t *__restrict__ sb1,
                              const uint16_t *__restrict__ sb2)
@@ -208,14 +248,36 @@ ODO_HD void odo_apply_sboxes(uint64_t s[ODO_STATE_SIZE],
         const uint8_t  *b1 = sb1 + (4*i) * 64;
         const uint16_t *b2 = sb2 + i * 1024;
 
-        uint32_t nlo = (uint32_t)b1[      lo        & 63]
-                     | (uint32_t)b2[(lo >>  6) & 1023] <<  6
-                     | (uint32_t)b1[64 + ((lo >> 16) & 63)] << 16
-                     | (uint32_t)b2[(lo >> 22)       ] << 22;
-        uint32_t nhi = (uint32_t)b1[128 + ( hi        & 63)]
-                     | (uint32_t)b2[(hi >>  6) & 1023] <<  6
-                     | (uint32_t)b1[192 + ((hi >> 16) & 63)] << 16
-                     | (uint32_t)b2[(hi >> 22)       ] << 22;
+#ifdef __CUDA_ARCH__
+        if (MH) {
+        const uint8_t *c2 = (const uint8_t *)b2;
+        #define ODO_SB2(x, k) (*(const uint16_t *)(c2 + (k)))
+        const uint32_t l1 = __umulhi(lo, 1u << 27) & 0x7FEu;
+        const uint32_t l2 = __umulhi(lo, 1u << 16) & 63u;
+        const uint32_t l3 = odo_mad(__umulhi(lo, 1u << 10), 2u, 0u);
+        const uint32_t h1 = __umulhi(hi, 1u << 27) & 0x7FEu;
+        const uint32_t h2 = __umulhi(hi, 1u << 16) & 63u;
+        const uint32_t h3 = odo_mad(__umulhi(hi, 1u << 10), 2u, 0u);
+        uint32_t nlo = odo_mad(ODO_SB2(lo, l3), 1u << 22,
+                       odo_mad(b1[64 + l2], 1u << 16,
+                       odo_mad(ODO_SB2(lo, l1), 1u << 6, b1[lo & 63])));
+        uint32_t nhi = odo_mad(ODO_SB2(hi, h3), 1u << 22,
+                       odo_mad(b1[192 + h2], 1u << 16,
+                       odo_mad(ODO_SB2(hi, h1), 1u << 6, b1[128 + (hi & 63)])));
+        #undef ODO_SB2
+        s[i] = ((uint64_t)nhi << 32) | nlo;
+        continue;
+        }
+#endif
+        // Fields at bits 0, 6, 16, 22 do not overlap, so + is |.
+        uint32_t nlo = odo_mad(b2[(lo >> 22)], 1u << 22,
+                       odo_mad(b1[64 + ((lo >> 16) & 63)], 1u << 16,
+                       odo_mad(b2[(lo >>  6) & 1023], 1u << 6,
+                               b1[lo & 63])));
+        uint32_t nhi = odo_mad(b2[(hi >> 22)], 1u << 22,
+                       odo_mad(b1[192 + ((hi >> 16) & 63)], 1u << 16,
+                       odo_mad(b2[(hi >>  6) & 1023], 1u << 6,
+                               b1[128 + (hi & 63)])));
         s[i] = ((uint64_t)nhi << 32) | nlo;
     }
 }
@@ -261,6 +323,7 @@ ODO_HD void odo_apply_rotations(uint64_t s[ODO_STATE_SIZE])
         s[i] = ((uint64_t)nhi[i] << 32) | nlo[i];
 }
 
+template <bool MH>
 ODO_HD void odo_encrypt(uint64_t s[ODO_STATE_SIZE],
                         const uint8_t *__restrict__ sb1,
                         const uint16_t *__restrict__ sb2)
@@ -276,7 +339,7 @@ ODO_HD void odo_encrypt(uint64_t s[ODO_STATE_SIZE],
     #pragma unroll 1
     for (int round = 0; round < ODO_ROUNDS; round++) {
         odo_apply_pbox(s, 0);
-        odo_apply_sboxes(s, sb1, sb2);
+        odo_apply_sboxes<MH>(s, sb1, sb2);
         odo_apply_pbox(s, 1);
         odo_apply_rotations(s);
         const uint32_t rk = ODO_U.roundKey[round];
@@ -333,6 +396,7 @@ ODO_HD void keccakp800_12(uint32_t A[25])
 
 // Full odo hash of a header given as 20 canonical LE words (word 19 = nonce
 // bytes). Writes the 8 LE hash words.
+template <bool MH = false>
 ODO_HD void odo_hash_words(const uint32_t hdr[20], uint32_t out[8],
                            const uint8_t *__restrict__ sb1,
                            const uint16_t *__restrict__ sb2)
@@ -342,7 +406,7 @@ ODO_HD void odo_hash_words(const uint32_t hdr[20], uint32_t out[8],
     for (int i = 0; i < ODO_STATE_SIZE; i++)
         s[i] = ((uint64_t)hdr[2*i+1] << 32) | hdr[2*i];
 
-    odo_encrypt(s, sb1, sb2);
+    odo_encrypt<MH>(s, sb1, sb2);
 
     uint32_t A[25];
     #pragma unroll
@@ -370,11 +434,11 @@ __device__ __forceinline__ void odo_load_sboxes(uint4 *s_tab, const uint4 *__res
 
 #define ODO_MAX_RESULTS 8   // d_res[0] = count, d_res[1..8] = nonces
 
-extern "C" __global__ __launch_bounds__(ODO_TPB, 4)
-void odo_gpu_hash_80(uint32_t threads, uint32_t startNonce,
-                     const uint4 *__restrict__ g_sbox, uint32_t *__restrict__ d_res)
+template <bool MH>
+__device__ __forceinline__ void odo_scan_body(uint32_t threads, uint32_t startNonce,
+                                              const uint4 *__restrict__ g_sbox,
+                                              uint32_t *__restrict__ d_res, uint4 *s_tab)
 {
-    __shared__ uint4 s_tab[ODO_SBOX_UINT4];
     odo_load_sboxes(s_tab, g_sbox);
 
     const uint32_t tid = blockDim.x * blockIdx.x + threadIdx.x;
@@ -387,8 +451,8 @@ void odo_gpu_hash_80(uint32_t threads, uint32_t startNonce,
     hdr[19] = odo_swab32(nonce);
 
     uint32_t h[8];
-    odo_hash_words(hdr, h, (const uint8_t *)s_tab,
-                   (const uint16_t *)(s_tab + ODO_SBOX1_BYTES / 16));
+    odo_hash_words<MH>(hdr, h, (const uint8_t *)s_tab,
+                       (const uint16_t *)(s_tab + ODO_SBOX1_BYTES / 16));
 
     if (h[7] > d_target[7]) return;
     #pragma unroll
@@ -400,10 +464,10 @@ void odo_gpu_hash_80(uint32_t threads, uint32_t startNonce,
     if (slot < ODO_MAX_RESULTS) d_res[1 + slot] = nonce;
 }
 
-extern "C" __global__ void odo_gpu_hash_one_k(uint32_t nonce, const uint4 *__restrict__ g_sbox,
-                                   uint32_t *__restrict__ d_out)
+template <bool MH>
+__device__ __forceinline__ void odo_one_body(uint32_t nonce, const uint4 *__restrict__ g_sbox,
+                                             uint32_t *__restrict__ d_out, uint4 *s_tab)
 {
-    __shared__ uint4 s_tab[ODO_SBOX_UINT4];
     odo_load_sboxes(s_tab, g_sbox);
     if (threadIdx.x != 0) return;
 
@@ -411,10 +475,44 @@ extern "C" __global__ void odo_gpu_hash_one_k(uint32_t nonce, const uint4 *__res
     for (int i = 0; i < 19; i++) hdr[i] = d_header[i];
     hdr[19] = odo_swab32(nonce);
     uint32_t h[8];
-    odo_hash_words(hdr, h, (const uint8_t *)s_tab,
-                   (const uint16_t *)(s_tab + ODO_SBOX1_BYTES / 16));
+    odo_hash_words<MH>(hdr, h, (const uint8_t *)s_tab,
+                       (const uint16_t *)(s_tab + ODO_SBOX1_BYTES / 16));
     for (int i = 0; i < 8; i++) d_out[i] = h[i];
 }
+
+extern "C" __global__ __launch_bounds__(ODO_TPB, 4)
+void odo_gpu_hash_80(uint32_t threads, uint32_t startNonce,
+                     const uint4 *__restrict__ g_sbox, uint32_t *__restrict__ d_res)
+{
+    __shared__ uint4 s_tab[ODO_SBOX_UINT4];
+    odo_scan_body<false>(threads, startNonce, g_sbox, d_res, s_tab);
+}
+
+extern "C" __global__ void odo_gpu_hash_one_k(uint32_t nonce, const uint4 *__restrict__ g_sbox,
+                                   uint32_t *__restrict__ d_out)
+{
+    __shared__ uint4 s_tab[ODO_SBOX_UINT4];
+    odo_one_body<false>(nonce, g_sbox, d_out, s_tab);
+}
+
+#ifdef ODO_TEMPLATE
+// The multiply-pipe S-box variant, only in the per-epoch kernel (timed
+// against the plain one there).
+extern "C" __global__ __launch_bounds__(ODO_TPB, 4)
+void odo_gpu_hash_80_mh(uint32_t threads, uint32_t startNonce,
+                        const uint4 *__restrict__ g_sbox, uint32_t *__restrict__ d_res)
+{
+    __shared__ uint4 s_tab[ODO_SBOX_UINT4];
+    odo_scan_body<true>(threads, startNonce, g_sbox, d_res, s_tab);
+}
+
+extern "C" __global__ void odo_gpu_hash_one_k_mh(uint32_t nonce, const uint4 *__restrict__ g_sbox,
+                                      uint32_t *__restrict__ d_out)
+{
+    __shared__ uint4 s_tab[ODO_SBOX_UINT4];
+    odo_one_body<true>(nonce, g_sbox, d_out, s_tab);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Host API
@@ -487,10 +585,10 @@ static int odo_cu_load(void)
 
 struct OdoSpec {
     CUmodule    mod;
-    CUfunction  scan, one;
+    CUfunction  scan[2], one[2];   // [0] plain, [1] multiply-pipe S-box (may be NULL)
     CUdeviceptr c_odo, c_header, c_target;
     int         ok;
-    int         off;    // loaded but the generic kernel is mining (it timed faster)
+    int         kind;   // mining kernel: DGB_ODO_GENERIC, _EPOCH or _EPOCH_MH
 };
 static OdoSpec g_spec[MAX_GPUS];
 
@@ -591,8 +689,8 @@ static int odo_spec_load(int thr_id, const DgbOdoTables *t)
         return -1;
     }
     size_t sz = 0, szh = 0, szt = 0;
-    if (cu.ModuleGetFunction(&sp.scan, sp.mod, "odo_gpu_hash_80") != CUDA_SUCCESS ||
-        cu.ModuleGetFunction(&sp.one, sp.mod, "odo_gpu_hash_one_k") != CUDA_SUCCESS ||
+    if (cu.ModuleGetFunction(&sp.scan[0], sp.mod, "odo_gpu_hash_80") != CUDA_SUCCESS ||
+        cu.ModuleGetFunction(&sp.one[0], sp.mod, "odo_gpu_hash_one_k") != CUDA_SUCCESS ||
         cu.ModuleGetGlobal(&sp.c_odo, &sz, sp.mod, "d_odo") != CUDA_SUCCESS ||
         cu.ModuleGetGlobal(&sp.c_header, &szh, sp.mod, "d_header") != CUDA_SUCCESS ||
         cu.ModuleGetGlobal(&sp.c_target, &szt, sp.mod, "d_target") != CUDA_SUCCESS ||
@@ -602,9 +700,15 @@ static int odo_spec_load(int thr_id, const DgbOdoTables *t)
         odo_spec_unload(thr_id);
         return -1;
     }
-    cu.FuncSetAttribute(sp.scan, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT,
-                       CU_SHAREDMEM_CARVEOUT_MAX_SHARED);
+    if (cu.ModuleGetFunction(&sp.scan[1], sp.mod, "odo_gpu_hash_80_mh") != CUDA_SUCCESS ||
+        cu.ModuleGetFunction(&sp.one[1], sp.mod, "odo_gpu_hash_one_k_mh") != CUDA_SUCCESS)
+        sp.scan[1] = sp.one[1] = NULL;
+    for (int k = 0; k < 2; k++)
+        if (sp.scan[k])
+            cu.FuncSetAttribute(sp.scan[k], CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT,
+                               CU_SHAREDMEM_CARVEOUT_MAX_SHARED);
     sp.ok = 1;
+    sp.kind = DGB_ODO_EPOCH;
     return 0;
 }
 
@@ -622,7 +726,21 @@ extern "C" int dgb_odo_spec_ptx_check(const DgbOdoTables *t, const char *dump_pa
 
 extern "C" int dgb_odo_gpu_specialized(int thr_id)
 {
-    return thr_id >= 0 && thr_id < MAX_GPUS && g_spec[thr_id].ok && !g_spec[thr_id].off;
+    return thr_id >= 0 && thr_id < MAX_GPUS && g_spec[thr_id].ok &&
+           g_spec[thr_id].kind != DGB_ODO_GENERIC;
+}
+
+extern "C" int dgb_odo_gpu_kind_available(int thr_id, int kind)
+{
+    if (kind == DGB_ODO_GENERIC) return 1;
+    if (!dgb_odo_gpu_spec_loaded(thr_id)) return 0;
+    return kind == DGB_ODO_EPOCH || (kind == DGB_ODO_EPOCH_MH && g_spec[thr_id].scan[1]);
+}
+
+// Index into OdoSpec.scan/one for the mining kernel (only if specialised).
+static int odo_spec_fn(int thr_id)
+{
+    return g_spec[thr_id].kind == DGB_ODO_EPOCH_MH && g_spec[thr_id].scan[1] ? 1 : 0;
 }
 
 // Loaded for this key (whether or not it is the one mining).
@@ -631,11 +749,14 @@ extern "C" int dgb_odo_gpu_spec_loaded(int thr_id)
     return thr_id >= 0 && thr_id < MAX_GPUS && g_spec[thr_id].ok;
 }
 
-// Mine with the per-epoch kernel (on != 0) or the generic one; both stay
-// loaded, so the miner can time them against each other.
-extern "C" void dgb_odo_gpu_spec_enable(int thr_id, int on)
+// Choose the kernel that mines; all stay loaded, so the miner can time them
+// against each other. A kind that is not available falls back to the plain
+// per-epoch kernel (or the generic one when none is loaded).
+extern "C" void dgb_odo_gpu_spec_enable(int thr_id, int kind)
 {
-    if (thr_id >= 0 && thr_id < MAX_GPUS) g_spec[thr_id].off = !on;
+    if (thr_id < 0 || thr_id >= MAX_GPUS) return;
+    if (!dgb_odo_gpu_kind_available(thr_id, kind)) kind = DGB_ODO_EPOCH;
+    g_spec[thr_id].kind = kind;
 }
 
 // Drop to the generic kernel (e.g. after a failed self-check).
@@ -704,7 +825,7 @@ extern "C" int dgb_odo_gpu_scan(int thr_id, uint32_t throughput, uint32_t startN
     const unsigned grid = (throughput + ODO_TPB - 1) / ODO_TPB;
     if (dgb_odo_gpu_specialized(thr_id)) {
         void *args[] = { &throughput, &startNonce, &g_d_sbox[thr_id], &g_d_res[thr_id] };
-        if (cu.LaunchKernel(g_spec[thr_id].scan, grid, 1, 1, ODO_TPB, 1, 1, 0, 0, args, NULL)
+        if (cu.LaunchKernel(g_spec[thr_id].scan[odo_spec_fn(thr_id)], grid, 1, 1, ODO_TPB, 1, 1, 0, 0, args, NULL)
                 != CUDA_SUCCESS) {
             fprintf(stderr, "[odo-gpu] specialised kernel launch failed\n");
             return -1;
@@ -732,7 +853,7 @@ extern "C" int dgb_odo_gpu_hash_one(int thr_id, uint32_t nonce, uint32_t out[8])
     if (cudaMalloc(&d_tmp, 8 * sizeof(uint32_t)) != cudaSuccess) return odo_check("hash_one alloc");
     if (dgb_odo_gpu_specialized(thr_id)) {
         void *args[] = { &nonce, &g_d_sbox[thr_id], &d_tmp };
-        if (cu.LaunchKernel(g_spec[thr_id].one, 1, 1, 1, ODO_TPB, 1, 1, 0, 0, args, NULL)
+        if (cu.LaunchKernel(g_spec[thr_id].one[odo_spec_fn(thr_id)], 1, 1, 1, ODO_TPB, 1, 1, 0, 0, args, NULL)
                 != CUDA_SUCCESS)
             memset(out, 0, 32);
     } else

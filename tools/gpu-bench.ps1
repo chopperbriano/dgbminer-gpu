@@ -54,7 +54,7 @@ foreach ($a in $Algos) {
       Add-Run $a "legacy kernels" @{ DGB_QUBIT_LEGACY = "1" }
       if ($Full) { foreach ($l in @("4t", "sp32", "sp16")) { Add-Run $a "AES $l" @{ DGB_QUBIT_AES = $l } } }
     }
-    "odo"    { Add-Run $a "generic kernel" @{ DGB_ODO_GENERIC = "1" }; Add-Run $a "epoch kernel" @{ DGB_ODO_EPOCH = "1" } }
+    "odo"    { Add-Run $a "generic kernel" @{ DGB_ODO_GENERIC = "1" }; Add-Run $a "epoch kernel" @{ DGB_ODO_EPOCH = "1" }; Add-Run $a "epoch-mh kernel" @{ DGB_ODO_EPOCH = "mh" } }
     "scrypt" {
       if ($Full) {
         foreach ($g in @("1", "2", "4")) { foreach ($l in @("thread", "warp")) {

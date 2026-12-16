@@ -53,12 +53,20 @@ int  dgb_odo_gpu_specialized(int thr_id);
 void dgb_odo_gpu_use_generic(int thr_id);
 // The per-epoch kernel is loaded for this key (mining or not).
 int  dgb_odo_gpu_spec_loaded(int thr_id);
-// Choose which loaded kernel mines: per-epoch (on) or generic (off).
-void dgb_odo_gpu_spec_enable(int thr_id, int on);
+// The odo kernels: generic (compiled ahead of time), and the per-epoch one
+// (JIT-compiled for each key) in two forms: plain, and with the S-box index
+// shifts on the multiply pipe (_MH).
+#define DGB_ODO_GENERIC  0
+#define DGB_ODO_EPOCH    1
+#define DGB_ODO_EPOCH_MH 2
+// Choose which loaded kernel mines (DGB_ODO_*).
+void dgb_odo_gpu_spec_enable(int thr_id, int kind);
+// Non-zero if that kernel can run on this worker now.
+int  dgb_odo_gpu_kind_available(int thr_id, int kind);
 // Self-test: build the per-epoch kernel source for these tables (no GPU
 // needed). Returns the number of placeholder values written
 // (DGB_ODO_SPEC_VALUES when complete), optionally saving it to dump_path.
-#define DGB_ODO_SPEC_VALUES 352
+#define DGB_ODO_SPEC_VALUES 704   // 352 per kernel: plain and mh
 int  dgb_odo_spec_ptx_check(const DgbOdoTables *t, const char *dump_path);
 // Scan throughput nonces from startNonce. Writes up to max_nonces winning
 // nonces (raw values, as stored in pdata[19]) and returns how many, or -1

@@ -26,63 +26,99 @@ static DgbOdoTables g_tables[ODO_MAX_THR];
 // Largest adaptive batch; no odo buffer scales with the batch size.
 #define ODO_AUTO_MAX (1u << 25)
 
-// Per-epoch vs generic kernel. The per-epoch one is JIT-compiled by the
-// driver from PTX with the key's constants folded in; the generic one is
-// compiled ahead of time for each GPU generation. Which is faster depends
-// on the GPU and driver (on an RTX 4090 with driver 13.5 the generic one
-// won by ~4%), so after the self-check both are timed on alternating
-// batches and the faster one mines until the next key (every 10 days).
-// DGB_ODO_EPOCH=1 keeps the per-epoch kernel without timing;
-// DGB_ODO_GENERIC=1 never builds it.
+// Which odo kernel mines. The generic one is compiled ahead of time for each
+// GPU generation; the per-epoch ones are JIT-compiled by the driver from PTX
+// with the key's constants folded in, in two forms (plain, and "mh" with the
+// S-box index shifts on the multiply pipe, which helps GPUs with a full-rate
+// IMAD and hurts Maxwell/Pascal). Which is fastest depends on the GPU and
+// driver, so after the self-check each one that matches the CPU hash is
+// timed on alternating batches, and the fastest mines until the next key
+// (every 10 days).
+// DGB_ODO_EPOCH=1 keeps the plain per-epoch kernel without timing,
+// DGB_ODO_EPOCH=mh the mh one; DGB_ODO_GENERIC=1 never builds them.
 static int odo_want_epoch(void)
 {
     const char *e = getenv("DGB_ODO_EPOCH");
-    return e && *e && *e != '0';
+    if (!e || !*e || *e == '0') return 0;
+    return strcmp(e, "mh") == 0 ? DGB_ODO_EPOCH_MH : DGB_ODO_EPOCH;
 }
 
-static double odo_time_kernel(int thr_id, int epoch, uint32_t batch, uint32_t start)
+static const char *const odo_kind_name[3] = { "generic", "epoch", "epoch-mh" };
+
+static double odo_time_kernel(int thr_id, int kind, uint32_t batch, uint32_t start)
 {
     uint32_t found[8];
-    dgb_odo_gpu_spec_enable(thr_id, epoch);
+    dgb_odo_gpu_spec_enable(thr_id, kind);
     const double t0 = gpu_now_ms();
     if (dgb_odo_gpu_scan(thr_id, batch, start, found, 8) < 0) return -1.0;
     return gpu_now_ms() - t0;
 }
 
-// cpu_h: the CPU hash of nonce `start`, which the epoch kernel just matched.
+// cpu_h: the CPU hash of nonce `start`, which the plain epoch kernel just
+// matched.
 static void odo_pick_kernel(int thr_id, uint32_t start, const uint32_t cpu_h[8])
 {
-    if (!dgb_odo_gpu_spec_loaded(thr_id) || odo_want_epoch()) return;
-    // The generic kernel must pass the same check before it may win.
-    uint32_t gpu_h[8];
-    dgb_odo_gpu_spec_enable(thr_id, 0);
-    if (dgb_odo_gpu_hash_one(thr_id, start, gpu_h) != 0 ||
-        memcmp(cpu_h, gpu_h, 32) != 0) {
-        applog(LOG_WARNING, "GPU #%d: odo generic kernel mismatch, keeping the epoch one", thr_id);
-        dgb_odo_gpu_spec_enable(thr_id, 1);
+    if (!dgb_odo_gpu_spec_loaded(thr_id)) return;
+    const int want = odo_want_epoch();
+    if (want == DGB_ODO_EPOCH) return;
+    if (want == DGB_ODO_EPOCH_MH) {
+        uint32_t gpu_h[8];
+        dgb_odo_gpu_spec_enable(thr_id, want);
+        if (dgb_odo_gpu_kind_available(thr_id, want) &&
+            dgb_odo_gpu_hash_one(thr_id, start, gpu_h) == 0 && memcmp(cpu_h, gpu_h, 32) == 0)
+            return;
+        applog(LOG_WARNING, "GPU #%d: odo epoch-mh kernel unavailable or mismatch, using epoch",
+               thr_id);
+        dgb_odo_gpu_spec_enable(thr_id, DGB_ODO_EPOCH);
         return;
     }
+
+    // Every other kernel must pass the same check before it may race.
+    int kinds[3], nk = 0;
+    kinds[nk++] = DGB_ODO_EPOCH;
+    for (int k = 0; k < 3; k++) {
+        if (k == DGB_ODO_EPOCH || !dgb_odo_gpu_kind_available(thr_id, k)) continue;
+        uint32_t gpu_h[8];
+        dgb_odo_gpu_spec_enable(thr_id, k);
+        if (dgb_odo_gpu_hash_one(thr_id, start, gpu_h) == 0 &&
+            memcmp(cpu_h, gpu_h, 32) == 0)
+            kinds[nk++] = k;
+        else
+            applog(LOG_WARNING, "GPU #%d: odo %s kernel mismatch, not used",
+                   thr_id, odo_kind_name[k]);
+    }
+    if (nk == 1) { dgb_odo_gpu_spec_enable(thr_id, DGB_ODO_EPOCH); return; }
+
     const uint32_t batch = 1u << 21;
-    double ms[2] = { 0.0, 0.0 };     // [0] generic, [1] epoch
-    int    nb = 0;                   // timed batches per kernel
-    odo_time_kernel(thr_id, 1, batch, start);          // warm both up
-    odo_time_kernel(thr_id, 0, batch, start);
-    while (nb < 64 && (nb < 8 || ms[0] < 150.0 || ms[1] < 150.0)) {
-        // alternate which goes first so a clock ramp hits both alike
-        for (int k = 0; k < 2; k++) {
-            const int epoch = (nb + k) & 1;
-            const double t = odo_time_kernel(thr_id, epoch, batch, start);
-            if (t < 0) { dgb_odo_gpu_spec_enable(thr_id, 1); return; }
-            ms[epoch] += t;
+    double ms[3] = { 0.0, 0.0, 0.0 };
+    int    nb = 0;                    // timed batches per kernel
+    for (int k = 0; k < nk; k++) odo_time_kernel(thr_id, kinds[k], batch, start);  // warm up
+    for (;;) {
+        int short_one = 0;
+        for (int k = 0; k < nk; k++) short_one |= ms[kinds[k]] < 150.0;
+        if (nb >= 64 || (nb >= 8 && !short_one)) break;
+        // rotate the order so a clock ramp hits every kernel alike
+        for (int k = 0; k < nk; k++) {
+            const int kind = kinds[(nb + k) % nk];
+            const double t = odo_time_kernel(thr_id, kind, batch, start);
+            if (t < 0) { dgb_odo_gpu_spec_enable(thr_id, DGB_ODO_EPOCH); return; }
+            ms[kind] += t;
         }
         nb++;
     }
-    const int epoch = ms[1] <= ms[0];
+    int best = kinds[0];
+    for (int k = 1; k < nk; k++)
+        if (ms[kinds[k]] < ms[best]) best = kinds[k];
+    dgb_odo_gpu_spec_enable(thr_id, best);
+
     const double nonces = (double)batch * nb;
-    dgb_odo_gpu_spec_enable(thr_id, epoch);
-    applog(LOG_INFO, "GPU #%d: odo kernel %s (MH/s: epoch %.1f, generic %.1f)", thr_id,
-           epoch ? "epoch" : "generic",
-           nonces / ms[1] / 1000.0, nonces / ms[0] / 1000.0);
+    char rates[96] = "";
+    for (int k = 0; k < nk; k++) {
+        const size_t len = strlen(rates);
+        snprintf(rates + len, sizeof(rates) - len, "%s%s %.1f", k ? ", " : "",
+                 odo_kind_name[kinds[k]], nonces / ms[kinds[k]] / 1000.0);
+    }
+    applog(LOG_INFO, "GPU #%d: odo kernel %s (MH/s: %s)", thr_id, odo_kind_name[best], rates);
 }
 
 static uint32_t odo_batch_size(int thr_id)
