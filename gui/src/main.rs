@@ -36,11 +36,34 @@ fn default_pool(algo: &str) -> &'static str {
     DEFAULT_POOLS.iter().find(|(a, _)| *a == algo).map_or("", |(_, p)| *p)
 }
 
-// An empty pool field means the default pool for the chosen algo.
+// An empty pool field means the default pool for the chosen algo. Each
+// DigiHash port serves one algorithm, so a DigiHash pool (any port, with or
+// without a stratum+ scheme) is moved to the chosen algo's port; any other
+// pool is left exactly as typed.
 fn fill_default_pool(s: &mut Settings) {
+    let def = default_pool(&s.algo);
     if s.pools.trim().is_empty() {
-        s.pools = default_pool(&s.algo).to_string();
+        s.pools = def.to_string();
+        return;
     }
+    if def.is_empty() {
+        return;
+    }
+    s.pools = s
+        .pools
+        .split(',')
+        .map(|p| {
+            let p = p.trim();
+            let (scheme, rest) = p.find("://").map_or(("", p), |i| p.split_at(i + 3));
+            let host = rest.split([':', '/']).next().unwrap_or("");
+            if host.eq_ignore_ascii_case("digihash.digibyte.io") {
+                format!("{scheme}{def}")
+            } else {
+                p.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
 }
 const LOG_CAP: usize = 4000;
 const BACKOFF_MIN: u64 = 5;

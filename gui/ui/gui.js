@@ -2,8 +2,9 @@
 // dgbminergpu app (build.rs injects it). In a plain browser it does nothing.
 //  1. The page's fetch("/1/...") goes through the app, which talks to the
 //     miner on loopback and adds the API token, so the controls just work.
-//  2. Turns the page into the app: an algorithm switcher and one Start/Stop
-//     button in the top bar, and Dashboard / Settings / Log tabs.
+//  2. Turns the page into the app: one Start/Stop button in the top bar and
+//     Dashboard / Settings / Log tabs. The algorithm is chosen in Settings
+//     only; the top bar shows it and opens Settings when clicked.
 (() => {
 "use strict";
 const T = window.__TAURI__;
@@ -24,7 +25,7 @@ window.fetch = async (input, init) => {
 
 const CSS = `
 #tokenRow, #poolSwitch { display: none !important; }
-#algoSel { font-weight: 600; border-radius: 999px; padding: 3px 10px; }
+#algoBtn { font-weight: 600; border-radius: 999px; padding: 3px 12px; }
 .view-pad { max-width: 860px; }
 .banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
 .banner .grow { flex: 1 1 240px; }
@@ -75,7 +76,7 @@ function fmtUp(s) {
 const FIELDS = [
   ["algo", "Algorithm", null, "select", "Mining"],
   ["address", "Wallet", "Your DigiByte address. Add .name to name this rig, e.g. dgb1q….rig1", "text", "Mining"],
-  ["pools", "Pool", "Filled in with the DigiHash pool (digihash.digibyte.io) for the chosen algorithm. DigiHash keeps a 10% pool fee (odo 9.5%); this miner takes no fee. Or your own host:port or stratum+ssl://host:port; backups after commas.", "text", "Mining"],
+  ["pools", "Pool", "Filled in with the DigiHash pool (digihash.digibyte.io) for the chosen algorithm, and kept on that algorithm's port when you change it. DigiHash keeps a 10% pool fee (odo 9.5%); this miner takes no fee. Or your own host:port or stratum+ssl://host:port (left as typed); backups after commas.", "text", "Mining"],
   ["password", "Pool password", "Usually leave empty (sends x).", "text", "Mining"],
   ["devices", "GPUs", "Empty = all GPUs. Or device numbers, e.g. 0,2", "text", "GPUs"],
   ["intensity", "Intensity", "Empty = auto (recommended). Or N, or one N per GPU.", "text", "GPUs"],
@@ -84,7 +85,7 @@ const FIELDS = [
   ["miner_path", "Miner program", null, "text", "Advanced"],
 ];
 
-let state = null, form = {}, logSeq = 0, lastRunning = false, minerHint = null, view = "dash", busy = false;
+let state = null, form = {}, logSeq = 0, lastRunning = false, minerHint = null, view = "dash";
 const $g = {};
 const byId = id => document.getElementById(id);
 
@@ -93,8 +94,10 @@ function build() {
   const main = byId("main"), tabs = byId("tabs");
   if (!main || !tabs || !byId("view-dash")) return false;
 
-  // top bar: algorithm switcher (the pill stays for a miner started elsewhere), one main button
-  $g.algo = el("select", { id: "algoSel", "aria-label": "Algorithm", onchange: e => switchAlgo(e.target.value) });
+  // top bar: the algorithm (click to change it in Settings), one main button.
+  // The plain pill stays for a miner started outside the app.
+  $g.algo = el("button", { id: "algoBtn", type: "button", title: "Algorithm: change it in Settings",
+                           onclick: () => { show("settings"); form.algo.focus(); } });
   byId("algoSlot").append($g.algo);
   $g.main = el("button", { type: "button", class: "primary", text: "Start", onclick: mainAction });
   byId("actions").append($g.main);
@@ -186,20 +189,41 @@ function fillForm() {
   form.algo.replaceChildren(...state.algos.map(a => el("option", { value: a, text: a })));
   for (const [key] of FIELDS) form[key].value = s[key] ?? "";
   form.algo.onchange = onAlgoChange;
+  form.pools.onchange = onPoolChange;
   form.autostart.checked = !!s.autostart;
   form.restart.checked = !!s.restart;
   $g.file.textContent = "Saved in " + state.settings_file;
   $g.formMsg.textContent = "";
 }
 
-// A default (DigiHash) pool follows the algorithm to its port; a pool the
-// user typed is left alone.
+// Each DigiHash port serves one algorithm. Changing the algorithm moves any
+// DigiHash pool (with or without a stratum+ scheme) to that algorithm's
+// port; typing a DigiHash port picks its algorithm. Any other pool is left
+// exactly as typed, and the algorithm stays as chosen. The app applies the
+// same rule when saving.
+const DH = /^(stratum\+[a-z]+:\/\/)?digihash\.digibyte\.io(?=$|[:/])/i;
+function defaults() { return Object.fromEntries((state && state.default_pools) || []); }
 function poolFor(algo, cur) {
-  const defs = Object.fromEntries((state && state.default_pools) || []);
-  cur = (cur || "").trim();
-  return !cur || Object.values(defs).includes(cur) ? defs[algo] || cur : cur;
+  const def = defaults()[algo];
+  const list = (cur || "").split(",").map(p => p.trim()).filter(Boolean);
+  if (!def) return list.join(",");
+  if (!list.length) return def;
+  return list.map(p => { const m = p.match(DH); return m ? (m[1] || "") + def : p; })
+             .filter((p, i, a) => a.indexOf(p) === i).join(",");
+}
+function algoForPool(pool) {
+  const first = (pool || "").split(",")[0].trim();
+  if (!DH.test(first)) return null;
+  const hostPort = first.replace(/^stratum\+[a-z]+:\/\//i, "").toLowerCase();
+  const hit = Object.entries(defaults()).find(([, p]) => p === hostPort);
+  return hit ? hit[0] : null;
 }
 function onAlgoChange() { form.pools.value = poolFor(form.algo.value, form.pools.value); }
+function onPoolChange() {
+  const a = algoForPool(form.pools.value);
+  if (a && a !== form.algo.value) { form.algo.value = a; formMsg("Algorithm set to " + a + " to match that DigiHash port.", true); }
+  form.pools.value = poolFor(form.algo.value, form.pools.value);
+}
 
 function readForm() {
   const s = {};
@@ -229,22 +253,6 @@ async function save(andRun) {
       formMsg(state && live(state.status.state) ? "Saved. Restart the miner to use it." : "Saved.", true);
     }
   } catch (e) { formMsg(String(e), false); }
-  poll();
-}
-
-// Top-bar algorithm switch: save, move a default pool along, restart if mining.
-async function switchAlgo(algo) {
-  if (!state || busy) return;
-  busy = true;
-  const s = { ...state.settings, algo, pools: poolFor(algo, state.settings.pools) };
-  try {
-    if (live(state.status.state)) await restartWith(s);
-    else await invoke("save_settings", { settings: s });
-  } catch (e) {
-    show("settings");
-    formMsg(String(e), false);
-  }
-  busy = false;
   poll();
 }
 
@@ -295,14 +303,12 @@ function renderStatus() {
   $g.main.className = stopped ? "primary" : "";
   $g.saveRun.textContent = stopped ? "Save and start" : "Save and restart";
 
-  // algorithm: a switcher for our own miner, the plain pill for one started elsewhere
+  // algorithm: the saved one (click for Settings); for a miner started
+  // elsewhere, the plain pill with what that miner reports
   const attached = st.state === "attached";
-  if ($g.algo.options.length !== state.algos.length)
-    $g.algo.replaceChildren(...state.algos.map(a => el("option", { value: a, text: a })));
-  if (document.activeElement !== $g.algo && !busy) $g.algo.value = state.settings.algo;
+  $g.algo.textContent = state.settings.algo + " ▾";
   $g.algo.hidden = attached;
   byId("algo").hidden = !attached;
-  $g.algo.disabled = busy;
 
   // dashboard banner when nothing is mining
   if (stopped) {

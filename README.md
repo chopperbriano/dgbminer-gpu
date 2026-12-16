@@ -185,14 +185,16 @@ needed) and talks only to the miner's own API.
 ships with Windows 10/11) that runs the miner for you:
 
 - Three tabs: **Dashboard** (the dashboard above), **Settings** and **Log**
-  (the miner's output). The top bar has the algorithm, the miner's state
-  and one **Start** / **Stop** button.
+  (the miner's output). The top bar shows the algorithm, the miner's
+  state and one **Start** / **Stop** button.
 - Enter your wallet once in **Settings**; the pool is filled in for the
   algorithm. They are saved in `%APPDATA%\org.dgbminergpu.gui\settings.json`.
   Optionally start mining when the app opens.
-- **Switching the algorithm in the top bar** saves it, moves a DigiHash pool
-  to that algorithm's port (a pool you typed is kept) and restarts the
-  miner if it was running.
+- The algorithm is chosen in **Settings** only (the top bar shows it; click
+  it to get there). Each DigiHash port serves one algorithm, so changing the
+  algorithm moves a DigiHash pool to that algorithm's port, and typing a
+  DigiHash port picks its algorithm. Any other pool is kept exactly as
+  typed. The app applies the same rule when it saves.
 - Pause/resume and pool switching are already unlocked (the app makes up an
   API token for each session). "Pool stats for this wallet" opens DigiHash's
   page in your browser.
