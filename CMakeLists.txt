@@ -277,6 +277,8 @@ if(MSVC)
         $<$<CONFIG:Release>:LINKER:/LTCG>
         $<$<CONFIG:Release>:LINKER:/OPT:REF>
         $<$<CONFIG:Release>:LINKER:/OPT:ICF>
+        # Address -> function lookup for crash reports (build/dgbminergpu.map)
+        LINKER:/MAP
     )
 endif()
 

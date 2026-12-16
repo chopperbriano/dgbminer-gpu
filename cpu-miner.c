@@ -2446,6 +2446,68 @@ static DWORD WINAPI st_watchdog(LPVOID unused)
 	return 0;
 }
 
+// If the self-test dies instead of hanging, say how and where: an
+// unhandled exception (code, module, offset), a CRT invalid-parameter
+// fault, abort(), or exit() called from inside a step.
+static void st_say(const char *s)
+{
+	DWORD w;
+	WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), s, (DWORD)strlen(s), &w, NULL);
+}
+
+static LONG WINAPI st_crash(EXCEPTION_POINTERS *ep)
+{
+	char buf[640], mod[MAX_PATH] = "?";
+	const EXCEPTION_RECORD *er = ep->ExceptionRecord;
+	HMODULE hm = NULL;
+	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+	                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                       (LPCSTR)er->ExceptionAddress, &hm))
+		GetModuleFileNameA(hm, mod, sizeof mod);
+	snprintf(buf, sizeof buf,
+	         "\n*** self-test crashed in: %s\n*** exception 0x%08lX at %s+0x%llx",
+	         st_step, (unsigned long)er->ExceptionCode, mod,
+	         (unsigned long long)((char *)er->ExceptionAddress - (char *)hm));
+	st_say(buf);
+	if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2) {
+		snprintf(buf, sizeof buf, " (%s address 0x%llx)",
+		         er->ExceptionInformation[0] == 8 ? "executing" :
+		         er->ExceptionInformation[0] ? "writing" : "reading",
+		         (unsigned long long)er->ExceptionInformation[1]);
+		st_say(buf);
+	}
+	st_say(" ***\n");
+	return EXCEPTION_EXECUTE_HANDLER;
+}
+
+static void st_invalid_param(const wchar_t *e, const wchar_t *f, const wchar_t *file,
+                             unsigned int line, uintptr_t r)
+{
+	(void)e; (void)f; (void)file; (void)line; (void)r;
+	char buf[256];
+	snprintf(buf, sizeof buf, "\n*** self-test: C runtime invalid parameter in: %s ***\n", st_step);
+	st_say(buf);
+	TerminateProcess(GetCurrentProcess(), 4);
+}
+
+static void st_sigabrt(int sig)
+{
+	(void)sig;
+	char buf[256];
+	snprintf(buf, sizeof buf, "\n*** self-test: abort() in: %s ***\n", st_step);
+	st_say(buf);
+	TerminateProcess(GetCurrentProcess(), 5);
+}
+
+static void st_atexit(void)
+{
+	if (strcmp(st_step, "exit")) {
+		char buf[256];
+		snprintf(buf, sizeof buf, "\n*** self-test: exit() called during: %s ***\n", st_step);
+		st_say(buf);
+	}
+}
+
 static void st_begin(const char *step)
 {
 	const ULONGLONG now = GetTickCount64();
@@ -2454,6 +2516,10 @@ static void st_begin(const char *step)
 		setvbuf(stdout, NULL, _IONBF, 0);
 		st_since = now;
 		CloseHandle(CreateThread(NULL, 0, st_watchdog, NULL, 0, NULL));
+		SetUnhandledExceptionFilter(st_crash);
+		_set_invalid_parameter_handler(st_invalid_param);
+		signal(SIGABRT, st_sigabrt);
+		atexit(st_atexit);
 	}
 	st_step = step;
 	st_since = now;
@@ -2778,6 +2844,10 @@ void parse_arg(int key, char *arg )
 		st_begin("scrypt: host checks");
 		failures += dgb_scrypt_selftest();
 
+		if (getenv("DGB_SELFTEST_CRASH")) {   // checks the crash report
+			st_begin("test crash (DGB_SELFTEST_CRASH)");
+			*(volatile int *)(uintptr_t)atoi(getenv("DGB_SELFTEST_CRASH") + 1) = 1;
+		}
 		if (getenv("DGB_SELFTEST_HANG")) {   // checks the watchdog itself
 			st_begin("test hang (DGB_SELFTEST_HANG)");
 			Sleep(INFINITE);
@@ -2803,14 +2873,17 @@ void parse_arg(int key, char *arg )
 			fprintf(stdout, "--- GPU #%d: %s (SM %d.%d, %d MB) ---\n",
 			        dev, name, smaj, smin, mem);
 			int f = 0;
-			st_begin("odo on GPU");
-			f += dgb_odo_selftest_device(k, dev);
-			st_begin("sha256d on GPU");
-			f += dgb_sha256d_selftest_device(k, dev);
-			st_begin("scrypt on GPU");
-			f += dgb_scrypt_selftest_device(k, dev);
-			st_begin("skein and qubit on GPU");
-			f += dgb_ccminer_algos_selftest_device(k, dev);
+			// DGB_SELFTEST_ONLY=odo,qubit runs just those device checks
+			const char *only = getenv("DGB_SELFTEST_ONLY");
+#define ST_RUN(a) (!only || strstr(only, a))
+			if (ST_RUN("odo"))     { st_begin("odo on GPU");     f += dgb_odo_selftest_device(k, dev); }
+			if (ST_RUN("sha256d")) { st_begin("sha256d on GPU"); f += dgb_sha256d_selftest_device(k, dev); }
+			if (ST_RUN("scrypt"))  { st_begin("scrypt on GPU");  f += dgb_scrypt_selftest_device(k, dev); }
+			if (ST_RUN("skein") || ST_RUN("qubit")) {
+				st_begin("skein and qubit on GPU");
+				f += dgb_ccminer_algos_selftest_device(k, dev);
+			}
+#undef ST_RUN
 			fprintf(stdout, "  GPU #%d: %s\n", dev, f ? "FAILED" : "all OK");
 			failures += f;
 		}

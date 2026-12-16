@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #include "gpu/skein/skein_gpu.h"
 #include "gpu/qubit/qubit_gpu.h"
@@ -91,6 +92,10 @@ int dgb_ccminer_algos_selftest_device(int thr, int dev)
     g_thr = thr;
 
     const uint32_t batch = 1u << 14;
+    const char *only = getenv("DGB_SELFTEST_ONLY");
+    if (only && !strstr(only, "skein"))
+        ;
+    else {
     dgb_selftest_step("skein: init");
     if (dgb_skein_gpu_init(thr, dev, batch) == 0) {
         for (int i = 0; i < 20; i++) hdr[i] = grng();
@@ -104,6 +109,9 @@ int dgb_ccminer_algos_selftest_device(int thr, int dev)
         fprintf(stdout, "  skein:   init FAIL\n");
         failures++;
     }
+    }
+    if (only && !strstr(only, "qubit"))
+        return failures;
 
     dgb_selftest_step("qubit: init");
     if (dgb_qubit_gpu_init(thr, dev, batch) == 0) {
