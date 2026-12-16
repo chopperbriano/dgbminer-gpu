@@ -59,6 +59,8 @@ int dgb_gpu_check_error(void);
 const char *dgb_gpu_error_text(void);
 // Why gpu_enumerate_devices() found no device ("" if it found some or none were present).
 const char *gpu_enumerate_error(void);
+// PCI address of slot idx's GPU, e.g. "01:00.0" ("" if unknown).
+void gpu_pci_bus(int idx, char *out, int len);
 
 // Destroy device_id's CUDA context so a failed worker can re-initialise.
 void dgb_gpu_reset_device(int device_id);

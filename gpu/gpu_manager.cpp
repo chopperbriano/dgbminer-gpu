@@ -176,6 +176,23 @@ extern "C" int gpu_device_for_thread(int thr_id)
     return g_gpu_device_map[thr_id];
 }
 
+// PCI address of slot idx's device ("01:00.0"), as nvidia-smi and Device
+// Manager show it; CUDA's numbering can differ from nvidia-smi's.
+extern "C" void gpu_pci_bus(int idx, char *out, int len)
+{
+    if (len > 0) out[0] = 0;
+#ifdef USE_CUDA
+    char bus[32];
+    if (idx < 0 || idx >= g_gpu_active ||
+        cudaDeviceGetPCIBusId(bus, sizeof(bus), g_gpu_device_map[idx]) != cudaSuccess) {
+        cudaGetLastError();
+        return;
+    }
+    const char *p = strchr(bus, ':');          // drop the "0000:" domain
+    snprintf(out, len, "%s", p ? p + 1 : bus);
+#endif
+}
+
 extern "C" int gpu_get_info(int idx, char *name_out, int name_len,
                             int *sm_major, int *sm_minor, int *mem_mb)
 {

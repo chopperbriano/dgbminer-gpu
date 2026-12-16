@@ -2939,8 +2939,10 @@ void parse_arg(int key, char *arg )
 			int smaj = 0, smin = 0, mem = 0;
 			gpu_get_info(k, name, sizeof(name), &smaj, &smin, &mem);
 			const int dev = gpu_device_for_thread(k);
-			fprintf(stdout, "--- GPU #%d: %s (SM %d.%d, %d MB) ---\n",
-			        dev, name, smaj, smin, mem);
+			char bus[16];
+			gpu_pci_bus(k, bus, sizeof(bus));
+			fprintf(stdout, "--- GPU #%d: %s (SM %d.%d, %d MB, PCI %s) ---\n",
+			        dev, name, smaj, smin, mem, *bus ? bus : "?");
 			int f = 0;
 			// DGB_SELFTEST_ONLY=odo,qubit runs just those device checks
 			const char *only = getenv("DGB_SELFTEST_ONLY");
@@ -4102,8 +4104,10 @@ int main(int argc, char *argv[])
 				int smaj = 0, smin = 0, mem_mb = 0;
 				if (gpu_get_info(gi, gname, sizeof(gname),
 				                 &smaj, &smin, &mem_mb) == 0) {
-					applog(LOG_INFO, "  GPU #%d: %s (SM %d.%d, %d MB)",
-					       gi, gname, smaj, smin, mem_mb);
+					char bus[16];
+					gpu_pci_bus(gi, bus, sizeof(bus));
+					applog(LOG_INFO, "  GPU #%d: %s (SM %d.%d, %d MB, PCI %s)",
+					       gi, gname, smaj, smin, mem_mb, *bus ? bus : "?");
 				}
 			}
 			dgb_cuda_self_test();
