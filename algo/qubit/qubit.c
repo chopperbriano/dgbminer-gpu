@@ -53,6 +53,22 @@ void qubit_luffa_midstate( const void* input )
     update_luffa( &qubit_luffa_mid, input, 64 );
 }
 
+// qubit_hash() needs init_qubit_ctx() once and qubit_luffa_midstate() for
+// the current header on the calling thread (the CPU scan loop does both).
+// GPU share checks and the selftest call it from other threads with
+// arbitrary headers, where the midstate was never set: with a zeroed
+// state the simd stage never returns. This does the setup itself; one
+// extra luffa block per candidate is nothing next to a GPU batch.
+static pthread_once_t qubit_ctx_once = PTHREAD_ONCE_INIT;
+static void qubit_ctx_init_once( void ) { init_qubit_ctx(); }
+
+void qubit_hash_full( void *output, const void *input )
+{
+    pthread_once( &qubit_ctx_once, qubit_ctx_init_once );
+    qubit_luffa_midstate( input );
+    qubit_hash( output, input );
+}
+
 void qubit_hash(void *output, const void *input)
 {
         unsigned char hash[128] /*__attribute((aligned(64)))*/;
@@ -89,6 +105,26 @@ void qubit_hash(void *output, const void *input)
         memcpy(output, hash, 32);
 }
 extern struct work_restart* work_restart;
+
+// --selftest host check: qubit_hash_full() works cold (before any gate
+// set-up, as in the GPU checks), matches the explicit midstate path, and
+// picks up a new header's midstate. Returns failures.
+int dgb_qubit_selftest( void )
+{
+    uint32_t a[20], b[20], h1[8], h2[8], h3[8], h4[8];
+    for ( int i = 0; i < 20; i++ ) { a[i] = 0x9e3779b9u * (i + 1); b[i] = a[i] ^ 0x5a5a5a5au; }
+    qubit_hash_full( h1, a );                 // cold
+    init_qubit_ctx();
+    qubit_luffa_midstate( a );
+    qubit_hash( h2, a );                      // what the CPU scan loop does
+    qubit_hash_full( h3, b );                 // other header ...
+    qubit_hash_full( h4, a );                 // ... and back
+    int nz = 0;
+    for ( int i = 0; i < 8; i++ ) nz |= h1[i] != 0;
+    const int ok = nz && !memcmp( h1, h2, 32 ) && !memcmp( h1, h4, 32 ) && memcmp( h1, h3, 32 );
+    fprintf( stdout, "--- qubit ---\n[1] CPU hash with its own set-up: %s\n", ok ? "OK" : "FAIL" );
+    return !ok;
+}
 
 int scanhash_qubit( struct work *work,	uint32_t max_nonce,
                     uint64_t *hashes_done, struct thr_info *mythr )

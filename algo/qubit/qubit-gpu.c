@@ -13,7 +13,7 @@ extern int gpu_device_for_thread(int thr_id);
 #include <stdint.h>
 
 // CPU reference — we reuse the existing CPU qubit_hash for verify.
-extern void qubit_hash(void *state, const void *input);
+extern void qubit_hash_full(void *state, const void *input);
 
 // Qubit is ~5x heavier per nonce than skein and needs ~1.2 KB of device
 // memory per nonce, so its batch is half of --gpu-intensity's, further
@@ -86,7 +86,7 @@ static int qubit_aes_check(int thr_id, int aes)
             if (found[k] == UINT32_MAX) continue;
             uint32_t vh[8];
             hdr[19] = swab32(found[k]);
-            qubit_hash(vh, hdr);
+            qubit_hash_full(vh, hdr);
             if (!valid_hash(vh, target)) return 0;
             returned++;
         }
@@ -236,7 +236,7 @@ int scanhash_qubit_gpu(struct work *work, uint32_t max_nonce,
             if (found[k] == UINT32_MAX) continue;
             uint32_t vhash[8];
             endiandata[19] = swab32(found[k]);
-            qubit_hash(vhash, endiandata);
+            qubit_hash_full(vhash, endiandata);
             if (valid_hash(vhash, ptarget)) {
                 pdata[19] = found[k];
                 submit_solution(work, vhash, mythr);

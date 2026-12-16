@@ -10,7 +10,7 @@
 #include "gpu/skein/skein_gpu.h"
 #include "gpu/qubit/qubit_gpu.h"
 
-extern void qubit_hash(void *state, const void *input);
+extern void qubit_hash_full(void *state, const void *input);
 
 static uint32_t g_rng = 0x2545f491u;
 static uint32_t grng(void)
@@ -80,7 +80,7 @@ static uint32_t qubit_scan(uint32_t t, uint32_t s, uint32_t *sec)
 {
     return dgb_qubit_gpu_scan(g_thr, t, s, sec);
 }
-static void qubit_cpu(uint32_t out[8], const uint32_t hdr[20]) { qubit_hash(out, hdr); }
+static void qubit_cpu(uint32_t out[8], const uint32_t hdr[20]) { qubit_hash_full(out, hdr); }
 
 // Device checks for GPU slot thr (CUDA device dev). Returns failures.
 int dgb_ccminer_algos_selftest_device(int thr, int dev)

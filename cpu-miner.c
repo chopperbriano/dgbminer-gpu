@@ -2886,6 +2886,11 @@ void parse_arg(int key, char *arg )
 		extern int dgb_sha256d_selftest_device(int, int);
 		extern int dgb_scrypt_selftest_device(int, int);
 		extern int dgb_ccminer_algos_selftest_device(int, int);
+		st_begin("qubit: CPU hash");
+		{
+			extern int dgb_qubit_selftest(void);
+			failures += dgb_qubit_selftest();
+		}
 		st_begin("sha256d: host checks");
 		failures += dgb_sha256d_selftest();
 		st_begin("scrypt: host checks");

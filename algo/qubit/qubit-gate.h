@@ -30,6 +30,7 @@ void init_qubit_2way_ctx();
 #endif
 
 void qubit_hash( void *state, const void *input );
+void qubit_hash_full( void *state, const void *input );   // any thread, any header
 int scanhash_qubit( struct work *work, uint32_t max_nonce,
                     uint64_t *hashes_done, struct thr_info *mythr );
 void init_qubit_ctx();

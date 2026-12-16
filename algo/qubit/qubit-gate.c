@@ -14,7 +14,7 @@ BOOL register_qubit_algo( algo_gate_t* gate )
   if (!gpu_is_disabled()) {
     gate->scanhash = (void*)&scanhash_qubit_gpu;
     gate->gpu_release = &qubit_gpu_release;
-    gate->hash     = (void*)&qubit_hash;  // CPU verify
+    gate->hash     = (void*)&qubit_hash_full;  // CPU verify (sets its own midstate)
     init_qubit_ctx();
     return TRUE;
   }
@@ -30,7 +30,7 @@ BOOL register_qubit_algo( algo_gate_t* gate )
 #else
   init_qubit_ctx();
   gate->scanhash  = (void*)&scanhash_qubit;
-  gate->hash      = (void*)&qubit_hash;
+  gate->hash      = (void*)&qubit_hash_full;
 #endif
   return TRUE;
 };
