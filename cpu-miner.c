@@ -2426,6 +2426,50 @@ void strhide(char *s)
 static const char *volatile st_step = "start";
 static volatile ULONGLONG st_since = 0;
 static ULONGLONG st_t0 = 0;
+static HANDLE st_main = NULL;   // the thread running the checks
+
+static void st_frame(int i, DWORD64 pc)
+{
+	char mod[MAX_PATH] = "?", buf[400];
+	HMODULE hm = NULL;
+	const char *name = mod;
+	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+	                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                       (LPCSTR)pc, &hm))
+		GetModuleFileNameA(hm, mod, sizeof mod);
+	const char *slash = strrchr(mod, '\\');
+	if (slash) name = slash + 1;
+	snprintf(buf, sizeof buf, "    #%02d %s+0x%llx\n", i, name,
+	         (unsigned long long)(pc - (DWORD64)(uintptr_t)hm));
+	fputs(buf, stdout);
+}
+
+// Where is the stuck thread? Suspend it and walk its stack with the x64
+// unwind tables (no dbghelp needed). Frames are module+offset; offsets in
+// dgbminergpu.exe resolve with build/dgbminergpu.map.
+static void st_dump_main_stack(void)
+{
+	if (!st_main || SuspendThread(st_main) == (DWORD)-1) return;
+	CONTEXT ctx;
+	memset(&ctx, 0, sizeof ctx);
+	ctx.ContextFlags = CONTEXT_FULL;
+	if (GetThreadContext(st_main, &ctx)) {
+		fputs("  stack of the stuck thread:\n", stdout);
+		for (int i = 0; i < 40 && ctx.Rip; i++) {
+			st_frame(i, ctx.Rip);
+			DWORD64 image = 0;
+			PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &image, NULL);
+			if (!fn) {                       // leaf function: return address on top
+				ctx.Rip = *(DWORD64 *)(uintptr_t)ctx.Rsp;
+				ctx.Rsp += 8;
+			} else {
+				PVOID hd; DWORD64 frame;
+				RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, ctx.Rip, fn, &ctx, &hd, &frame, NULL);
+			}
+		}
+	}
+	fflush(stdout);
+}
 
 static DWORD WINAPI st_watchdog(LPVOID unused)
 {
@@ -2437,6 +2481,7 @@ static DWORD WINAPI st_watchdog(LPVOID unused)
 		if (now - st_since > limit) {
 			fprintf(stdout, "\n*** self-test stuck for %llu s in: %s -- giving up ***\n",
 			        (now - st_since) / 1000, st_step);
+			st_dump_main_stack();
 			fflush(stdout);
 			// not _exit/ExitProcess: DLL shutdown in the driver could wait on
 			// the stuck GPU too
@@ -2515,6 +2560,8 @@ static void st_begin(const char *step)
 		st_t0 = now;
 		setvbuf(stdout, NULL, _IONBF, 0);
 		st_since = now;
+		DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
+		                &st_main, 0, FALSE, DUPLICATE_SAME_ACCESS);
 		CloseHandle(CreateThread(NULL, 0, st_watchdog, NULL, 0, NULL));
 		SetUnhandledExceptionFilter(st_crash);
 		_set_invalid_parameter_handler(st_invalid_param);
