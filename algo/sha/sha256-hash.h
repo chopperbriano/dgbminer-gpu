@@ -3,7 +3,6 @@
 
 #include <stddef.h>
 //#include "simd-utils.h"
-//#include "cpuminer-config.h"
 #include "sph_sha2.h"
 
 

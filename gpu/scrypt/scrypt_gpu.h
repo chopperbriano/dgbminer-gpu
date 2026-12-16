@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-// Header words below are cpuminer pdata words (= SHA-256 big-endian
+// Header words below are pdata words (= SHA-256 big-endian
 // message words of the serialized header); the nonce is pdata[19].
 
 // Allocates the scratchpad and picks batch size and lookup gap from the

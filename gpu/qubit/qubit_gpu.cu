@@ -60,7 +60,7 @@ static uint32_t  g_slot_found[MAX_GPUS][2][2];   // legacy path: results kept he
 static uint64_t  g_target64[MAX_GPUS];           // target words 6..7
 static int       g_aes[MAX_GPUS];                // fast path AES layout, see below
 
-// --selftest hooks (cpu-miner.c): name each kernel and wait for it, so a
+// --selftest hooks (dgbminergpu.c): name each kernel and wait for it, so a
 // kernel that never finishes is reported by name.
 extern "C" int dgb_selftest_active;
 extern "C" void dgb_selftest_mark(const char *step);

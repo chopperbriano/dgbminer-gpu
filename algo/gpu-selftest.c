@@ -39,7 +39,7 @@ typedef void     (*cpu_fn)(uint32_t out[8], const uint32_t hdr[20]);
 
 static int g_thr = 0;   // GPU slot under test
 
-extern void dgb_selftest_step(const char *step);   // cpu-miner.c
+extern void dgb_selftest_step(const char *step);   // dgbminergpu.c
 
 static int run_scan(const char *name, scan_fn scan, cpu_fn cpu, uint32_t hdr[20],
                     const uint32_t target[8], uint32_t batch, int batches)

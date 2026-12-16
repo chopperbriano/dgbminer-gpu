@@ -1,6 +1,5 @@
 //#define _GNU_SOURCE
 
-//#include <cpuminer-config.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -2103,13 +2102,19 @@ static void show_credits()
 {
    printf("\n");
    printf("  +----------------------------------------------+\n");
-   printf("  |                                              |\n");
-   printf("  |   dgbminergpu for Windows  1.2                  |\n");
-   printf("  |   A DigiByte-optimized CPU miner             |\n");
-   printf("  |                                              |\n");
-   printf("  |   Algos: sha256d, scrypt, skein, qubit, odo  |\n");
-   printf("  |   https://github.com/chopperbriano/dgbminergpu  |\n");
-   printf("  |                                              |\n");
+   // Inner width 46: 3 spaces + 43 characters of text.
+   static const char *const lines[] = {
+      "",
+      "dgbminergpu " PACKAGE_VERSION " for Windows",
+      "NVIDIA GPU miner for DigiByte",
+      "",
+      "Algos: sha256d, scrypt, skein, qubit, odo",
+      "github.com/chopperbriano/dgbminergpu",
+      "GPL v3",
+      "",
+   };
+   for ( size_t i = 0; i < sizeof lines / sizeof lines[0]; i++ )
+      printf( "  |   %-43s|\n", lines[i] );
    printf("  +----------------------------------------------+\n\n");
 }
 
@@ -2286,7 +2291,7 @@ skip_feature_print:
      // Check for CPU and build incompatibilities
      if ( !cpu_has_sse2 )
      {
-        cap_printf( "A CPU with SSE2 is required to use cpuminer-opt\n" );
+        cap_printf( "A CPU with SSE2 is required to use dgbminergpu\n" );
         return FALSE;
      }
      if ( sw_has_avx2 && !( cpu_has_avx2 && cpu_has_aes ) )
@@ -3551,7 +3556,7 @@ static void tui_paint_header(void)
         const char *rpc_col = up ? CL_GR2 : CL_RED;
         const char *rpc_txt = opt_benchmark ? "BENCHMARK   "
                             : up ? "CONNECTED   " : "DISCONNECTED";
-        tui_writef(" " CL_GRN "dgbminergpu for Windows 1.2" CL_WHT
+        tui_writef(" " CL_GRN "dgbminergpu " PACKAGE_VERSION CL_WHT
                " - DigiByte   "
                "Pool: %s%s" CL_WHT "   "
                "Level: %s%s" CL_WHT,
@@ -3564,7 +3569,7 @@ static void tui_paint_header(void)
     tui_goto(0, 2);
     tui_clear_row(2);
     tui_writef("\033[K " CL_GRY
-           "Port by chopperbriano | based on Jongjan88/dgbminergpu (cpuminer-opt fork)"
+           "dgbminergpu | GPL v3 | NVIDIA GPU miner for DigiByte"
            CL_WHT);
 
     // Row 3: separator
@@ -3862,7 +3867,7 @@ static void tui_init(void)
     g_log_scroll = 0;
     g_tui_active = TRUE;
 
-    SetConsoleTitleA("dgbminergpu for Windows");
+    SetConsoleTitleA("dgbminergpu " PACKAGE_VERSION " - DigiByte GPU miner");
 
     // Diagnostic log file disabled. Set DGBMINERGPU_DEBUG=1 in the
     // environment to re-enable it for troubleshooting.
@@ -4038,7 +4043,7 @@ static void *keyboard_watcher_thread(void *arg)
     return NULL;
 }
 
-// Backwards-compat wrappers so the rest of cpu-miner.c that already
+// Backwards-compat wrappers so the rest of this file that already
 // calls paint_status_header() / reset_status_region() still works.
 static void paint_status_header(void) {
     // Must hold the TUI lock — otherwise this races with the 1 Hz
@@ -4375,7 +4380,7 @@ int main(int argc, char *argv[])
     
 #ifdef HAVE_SYSLOG_H
 	if (use_syslog)
-		openlog("cpuminer", LOG_PID, LOG_USER);
+		openlog("dgbminergpu", LOG_PID, LOG_USER);
 #endif
 
 	work_restart = (struct work_restart*) calloc(opt_n_threads, sizeof(*work_restart));

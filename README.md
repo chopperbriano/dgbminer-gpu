@@ -11,8 +11,8 @@ toolkit: CUDA 13 dropped GTX 900/10 support. The NVIDIA driver must be R525
 or newer (R575+ recommended). R580 is the last driver branch for GTX 900/10
 and Titan V, so those cards stay on it.
 
-Derived from [Jongjan88/dgbminergpu](https://github.com/Jongjan88/dgbminergpu) (a cpuminer-opt fork).
-This fork has been ported to build with **MSVC on Windows x64** via **CMake + VSCode**.
+Builds with **MSVC on Windows x64** via **CMake + VSCode**. Driver versions,
+power limits and known hardware problems: [docs/DRIVERS.md](docs/DRIVERS.md).
 
 ---
 
@@ -134,10 +134,10 @@ Build it with Rust (`cargo`) installed:
 
 ```powershell
 cd gui
-cargo build --release      # gui\target\release\dgbminer-gui.exe
+cargo build --release      # gui\target\release\dgbminergpu-gui.exe
 ```
 
-Put `dgbminer-gui.exe` next to `dgbminergpu.exe` (in a source tree it
+Put `dgbminergpu-gui.exe` next to `dgbminergpu.exe` (in a source tree it
 also finds `build\dgbminergpu.exe` on its own), or set the miner's path in
 Settings. Mining with the app is the same as running the miner with those
 options plus `-b 127.0.0.1:PORT --api-token <random>`.
@@ -204,10 +204,13 @@ Instead of passing everything on the command line, drop the flags into a
 JSON file and point the miner at it with `-c`:
 
 ```powershell
-.\dgbminergpu.exe -c cpuminer-conf.json
+.\dgbminergpu.exe -c dgbminergpu.json
 ```
 
-Example `cpuminer-conf.json`:
+Without `-c`, the miner looks for `%APPDATA%\dgbminergpu\dgbminergpu.json`, then
+`dgbminergpu.json` next to the exe.
+
+Example `dgbminergpu.json`:
 ```json
 {
     "algo": "odo",
@@ -265,6 +268,15 @@ followed by skein and qubit.
 
 - The CPU fallback is built with the **SSE2 baseline**; the upstream AVX2/AVX-512 paths have missing includes and are disabled.
 - Binary is statically linked: no DLLs to distribute.
-- Licensed under **GPL v3** (see LICENSE).
+
+## License and credits
+
+Licensed under **GPL v3** (see LICENSE). dgbminergpu began as a port of
+[Jongjan88/dgbminergpu](https://github.com/Jongjan88/dgbminergpu), itself built on
+cpuminer-opt (JayDDee) and cpuminer (pooler, Lucas Jones). The GPU kernels,
+the multi-GPU and pool code, the GUI and the selftest were written for this
+project; some CUDA kernels started from ccminer (tpruvot and contributors).
+The GPL requires keeping these credits and the copyright notices in the source
+files.
 
 

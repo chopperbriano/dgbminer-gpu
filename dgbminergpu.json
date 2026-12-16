@@ -1,0 +1,12 @@
+{
+    "_comment": "Any long command line option (without the leading --) works as a key here.",
+
+    "algo": "odo",
+    "url": "stratum+tcp://pool.example:3333",
+    "user": "dgb1qYOURADDRESS.rig1",
+    "pass": "x",
+
+    "devices": "0,1",
+    "gpu-intensity": "auto",
+    "api-bind": "127.0.0.1:4048"
+}

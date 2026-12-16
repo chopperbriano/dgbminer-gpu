@@ -59,7 +59,7 @@ endif()
 set(DGB_SOURCES
     algo-gate-api.c
     api.c
-    cpu-miner.c
+    dgbminergpu.c
     malloc-huge.c
     util.c
     net.c
@@ -104,7 +104,7 @@ set(DGB_SOURCES
     compat/winansi.c
 
     # Windows resource (app icon + version metadata)
-    res/cpuminer.rc
+    res/dgbminergpu.rc
 
     # Jansson (JSON) built from bundled source — the jansson.lib in
     # compat/lib is an import lib requiring jansson.dll at runtime.

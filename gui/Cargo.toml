@@ -1,5 +1,5 @@
 [package]
-name = "dgbminer-gui"
+name = "dgbminergpu-gui"
 version = "0.1.0"
 description = "Desktop GUI for dgbminergpu (runs the miner as a child process)"
 edition = "2021"

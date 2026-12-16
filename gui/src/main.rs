@@ -1,4 +1,4 @@
-// DGB Miner GUI: runs dgbminergpu.exe as a child process and shows its
+// dgbminergpu GUI: runs dgbminergpu.exe as a child process and shows its
 // dashboard. The miner does all the work; this side only
 //   - keeps the settings (settings.json in the app's config folder),
 //   - starts/stops the miner with those settings and restarts it if it

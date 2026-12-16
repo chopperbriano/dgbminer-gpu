@@ -38,7 +38,7 @@ void dgb_odo_build_tables(DgbOdoTables *out, uint32_t key);
 uint32_t dgb_odo_key(uint32_t ntime);
 
 // All header words below are the canonical serialized header read as LE
-// uint32 words, i.e. swab32() of each cpuminer pdata word. Word 19 holds
+// uint32 words, i.e. swab32() of each pdata word. Word 19 holds
 // swab32(nonce).
 
 int  dgb_odo_gpu_init(int thr_id, int device_id);

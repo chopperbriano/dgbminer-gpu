@@ -1,5 +1,5 @@
 // ccminer compatibility shim — minimal glue that lets ccminer-style
-// CUDA kernel .cu files compile and run against our cpuminer-opt derived
+// CUDA kernel .cu files compile and run against our
 // host runtime. Scope: just enough to support the five DGB algos.
 //
 // This header is only included from .cu/.cpp translation units under gpu/.
