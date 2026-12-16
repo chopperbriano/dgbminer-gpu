@@ -204,6 +204,10 @@ ships with Windows 10/11) that runs the miner for you:
 - Three tabs: **Dashboard** (the dashboard above), **Settings** and **Log**
   (the miner's output). The top bar shows the algorithm, the miner's
   state and one **Start** / **Stop** button.
+- The Log tab shows the last few thousand lines; the whole log is kept in
+  `%APPDATA%\org.dgbminergpu.gui\miner.log` (over 50 MB it moves to
+  `miner.old.log` at the next start). Send that file when reporting a
+  problem.
 - Enter your wallet once in **Settings**; the pool is filled in for the
   algorithm. They are saved in `%APPDATA%\org.dgbminergpu.gui\settings.json`.
   Optionally start mining when the app opens.

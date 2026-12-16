@@ -210,6 +210,19 @@ fn validate(s: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+const LOG_FILE_MAX: u64 = 50 * 1024 * 1024;
+
+// The miner's full log on disk (the Log panel only keeps the last LOG_CAP
+// lines): miner.log next to settings.json; over LOG_FILE_MAX it becomes
+// miner.old.log at the next start.
+fn miner_log_path(settings_path: &Path) -> PathBuf {
+    let p = settings_path.with_file_name("miner.log");
+    if std::fs::metadata(&p).map(|m| m.len() > LOG_FILE_MAX).unwrap_or(false) {
+        let _ = std::fs::rename(&p, settings_path.with_file_name("miner.old.log"));
+    }
+    p
+}
+
 fn build_args(s: &Settings, token: &str) -> Vec<String> {
     let mut a: Vec<String> = vec![s.algo.clone(), s.address.clone(), s.pools.clone()];
     if !s.password.is_empty() {
@@ -335,7 +348,14 @@ fn spawn(app: &Arc<App>, g: &mut Inner) -> Result<(), String> {
             s.api_port
         ));
     }
-    let args = build_args(&s, &app.token);
+    let mut args = build_args(&s, &app.token);
+    if !s.extra_args.contains("--log-file") {
+        let lp = miner_log_path(&app.settings_path);
+        if let Some(dir) = lp.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        args.extend(["--log-file".into(), lp.display().to_string()]);
+    }
     let mut cmd = Command::new(&exe);
     cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(dir) = exe.parent() {
