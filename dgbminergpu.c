@@ -2183,7 +2183,7 @@ static void show_credits()
       "NVIDIA GPU miner for DigiByte",
       "",
       "Algos: sha256d, scrypt, skein, qubit, odo",
-      "github.com/chopperbriano/dgbminergpu",
+      "github.com/chopperbriano/dgbminer-gpu",
       "GPL v3",
       "",
    };
