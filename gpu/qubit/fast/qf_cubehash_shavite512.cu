@@ -158,9 +158,11 @@ static void rrounds(uint32_t *x){
 
 // C: AES table layout (see qf_aes.cuh). 32 copies use 32 KB per block, so
 // at most 2-3 blocks fit per SM: 256-thread blocks keep occupancy up.
-template<int C>
+// MB: minimum resident blocks per SM (register cap); 6 for sp16+x6 (80
+// registers, no spills on sm_89).
+template<int C, int MB = ((C) == 32 ? 2 : 3)>
 __global__
-__launch_bounds__(QF_AES_TPB(C), (C) == 32 ? 2 : 3)
+__launch_bounds__(QF_AES_TPB(C), MB)
 void qf_x11_cubehashShavite512_gpu_hash_64(uint32_t threads, uint32_t *g_hash){
 
 	const uint32_t thread = (blockDim.x * blockIdx.x + threadIdx.x);
@@ -511,8 +513,19 @@ void qf_x11_cubehashShavite512_gpu_hash_64(uint32_t threads, uint32_t *g_hash){
 
 // aes: 0 = alexis78 4-table layout, 1 = 32 copies, 2 = 16 copies.
 __host__
-void qf_x11_cubehash_shavite512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t *d_hash, int aes){
+void qf_x11_cubehash_shavite512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t *d_hash, int aes, int occ6){
 
+	if (occ6 && aes == 2) {
+		static int carve[MAX_GPUS];
+		if (!carve[thr_id]) {
+			cudaFuncSetAttribute(qf_x11_cubehashShavite512_gpu_hash_64<16, 6>,
+			                     cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+			cudaGetLastError();   // a hint; ignore failure on old GPUs
+			carve[thr_id] = 1;
+		}
+		qf_x11_cubehashShavite512_gpu_hash_64<16, 6> <<<threads / QF_AES_TPB(16), QF_AES_TPB(16)>>> (threads, d_hash);
+		return;
+	}
 	switch (aes) {
 	case 1:
 		qf_x11_cubehashShavite512_gpu_hash_64<32> <<<threads / QF_AES_TPB(32), QF_AES_TPB(32)>>> (threads, d_hash);

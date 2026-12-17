@@ -198,9 +198,11 @@ static void echo_round(const TAB sharedMemory, uint32_t* W, uint32_t &k0){
 // while they are still in L2, then discards the lines (sm_80+) so they are
 // never written back. Without X the vector makes a round trip through DRAM
 // (1 KB written and read per hash, in a kernel that does little else).
-template<int C, bool X>
+// MB: resident blocks per SM the kernel is compiled for (sets the register
+// cap): 5 for 128-thread blocks (96 registers), 6 for sp16+x6 (80).
+template<int C, bool X, int MB>
 __global__
-__launch_bounds__(QF_AES_TPB(C), (C) == 32 ? 3 : 5)
+__launch_bounds__(QF_AES_TPB(C), MB)
 static void qf_x11_simd512_gpu_compress_64_maxwell_echo512_final(const uint32_t* __restrict__ g_hash, uint4 *const g_fft4, uint32_t* resNonce, const uint64_t target)
 {
 	const uint32_t thread = (blockDim.x * blockIdx.x + threadIdx.x);
@@ -434,9 +436,10 @@ void qf_x11_simd_echo_512_cpu_free(int thr_id){
 
 // aes: 0 = alexis78 4-table layout, 1 = 32 copies, 2 = 16 copies.
 // fused: expand inside the final kernel (X above) instead of its own kernel.
+// occ6: sp16+x for 6 blocks per SM (only with aes 2 and fused).
 // ev_mid (optional): recorded between the expand and final kernels.
 __host__
-void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_t *d_hash, uint32_t *d_resNonce, const uint64_t target, int aes, int fused, cudaEvent_t ev_mid){
+void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_t *d_hash, uint32_t *d_resNonce, const uint64_t target, int aes, int fused, int occ6, cudaEvent_t ev_mid){
 
 	int dev_id = device_map[thr_id];
 
@@ -448,14 +451,24 @@ void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_
 	if (!fused)
 		qf_x11_simd512_gpu_expand_64 <<<grid1, block1>>> (threads, d_hash, d_temp4[thr_id]);
 	if (ev_mid) cudaEventRecord(ev_mid, 0);
-#define QF_FINAL(C, X) qf_x11_simd512_gpu_compress_64_maxwell_echo512_final<C, X> <<<threads / QF_AES_TPB(C), QF_AES_TPB(C)>>> (d_hash, d_temp4[thr_id], d_resNonce, target)
-	switch (aes * 2 + (fused ? 1 : 0)) {
-	case 2: QF_FINAL(32, false); break;
-	case 3: QF_FINAL(32, true);  break;
-	case 4: QF_FINAL(16, false); break;
-	case 5: QF_FINAL(16, true);  break;
-	case 1: QF_FINAL(0, true);   break;
-	default: QF_FINAL(0, false);
+#define QF_FINAL(C, X, MB) qf_x11_simd512_gpu_compress_64_maxwell_echo512_final<C, X, MB> <<<threads / QF_AES_TPB(C), QF_AES_TPB(C)>>> (d_hash, d_temp4[thr_id], d_resNonce, target)
+	if (occ6 && aes == 2 && fused) {
+		// 6 x 16 KB of tables: ask for the largest shared memory carve-out
+		static int carve[MAX_GPUS];
+		if (!carve[thr_id]) {
+			cudaFuncSetAttribute(qf_x11_simd512_gpu_compress_64_maxwell_echo512_final<16, true, 6>,
+			                     cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+			cudaGetLastError();   // a hint; ignore failure on old GPUs
+			carve[thr_id] = 1;
+		}
+		QF_FINAL(16, true, 6);
+	} else switch (aes * 2 + (fused ? 1 : 0)) {
+	case 2: QF_FINAL(32, false, 3); break;
+	case 3: QF_FINAL(32, true, 3);  break;
+	case 4: QF_FINAL(16, false, 5); break;
+	case 5: QF_FINAL(16, true, 5);  break;
+	case 1: QF_FINAL(0, true, 5);   break;
+	default: QF_FINAL(0, false, 5);
 	}
 #undef QF_FINAL
 }

@@ -159,6 +159,32 @@ void odo_gpu_release(int thr_id)
     if (thr_id >= 0 && thr_id < ODO_MAX_THR && g_inited[thr_id]) odo_forget(thr_id);
 }
 
+static int odo_serial(void)
+{
+    const char *e = getenv("DGB_ODO_SERIAL");
+    return e && *e && *e != '0';
+}
+
+// Re-hash GPU hits on the CPU and submit the ones that meet the target.
+static void odo_check_nonces(struct work *work, struct thr_info *mythr,
+                             const uint32_t endiandata[20], uint32_t key,
+                             const uint32_t *found, int nfound)
+{
+    for (int k = 0; k < nfound; k++) {
+        uint32_t vhdr[20], vhash[8];
+        memcpy(vhdr, endiandata, sizeof(vhdr));
+        vhdr[19] = swab32(found[k]);
+        odo_hash_80_cpu(key, vhdr, vhash);
+        if (valid_hash(vhash, work->target)) {
+            work->data[19] = found[k];
+            submit_solution(work, vhash, mythr);
+        } else if (!opt_benchmark) {
+            applog(LOG_WARNING, "GPU #%d: odo nonce %08x failed CPU check",
+                   mythr->id, found[k]);
+        }
+    }
+}
+
 int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
                      uint64_t *hashes_done, struct thr_info *mythr)
 {
@@ -255,39 +281,48 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
         }
     }
 
-    do {
-        uint32_t throughput = gpu_batch_next(thr_id, odo_batch_size(thr_id), ODO_AUTO_MAX);
-        if ((uint64_t)n + throughput > max_nonce)
-            throughput = max_nonce - n;
-        if (throughput == 0) break;
-
-        uint32_t found[8];
-        const double t0 = gpu_now_ms();
-        int nfound = dgb_odo_gpu_scan(thr_id, throughput, n, found, 8);
-        gpu_batch_record(thr_id, throughput, gpu_now_ms() - t0, ODO_AUTO_MAX);
-        if (nfound < 0) {
-            odo_forget(thr_id);
-            gpu_worker_failed(thr_id, "odo kernel failed");
-            break;
+    // Pipelined: batch k+1 is queued before batch k's nonces are read and
+    // checked on the CPU, so the GPU does not wait on the host between
+    // batches. DGB_ODO_SERIAL=1 runs one batch at a time (A/B runs).
+    const int serial = odo_serial();
+    int have = 0, slot = 0;
+    uint32_t pend_n = 0;
+    double t_mark = 0.0;
+    for (;;) {
+        uint32_t throughput = 0;
+        if (n < max_nonce && !work_restart[thr_id].restart) {
+            throughput = gpu_batch_next(thr_id, odo_batch_size(thr_id), ODO_AUTO_MAX);
+            if ((uint64_t)n + throughput > max_nonce)
+                throughput = max_nonce - n;
         }
-        gpu_worker_ok(thr_id);
-
-        for (int k = 0; k < nfound; k++) {
-            uint32_t vhdr[20], vhash[8];
-            memcpy(vhdr, endiandata, sizeof(vhdr));
-            vhdr[19] = swab32(found[k]);
-            odo_hash_80_cpu(key, vhdr, vhash);
-            if (valid_hash(vhash, ptarget)) {
-                pdata[19] = found[k];
-                submit_solution(work, vhash, mythr);
-            } else if (!opt_benchmark) {
-                applog(LOG_WARNING, "GPU #%d: odo nonce %08x failed CPU check",
-                       thr_id, found[k]);
+        if (throughput) {
+            if (!have) t_mark = gpu_now_ms();
+            if (dgb_odo_gpu_launch(thr_id, slot, throughput, n) < 0) {
+                odo_forget(thr_id);
+                gpu_worker_failed(thr_id, "odo kernel failed");
+                break;
             }
+            n += throughput;
+            if (serial) { have = 1; pend_n = throughput; slot ^= 1; }
         }
-
-        n += throughput;
-    } while (n < max_nonce && !work_restart[thr_id].restart);
+        if (have) {
+            uint32_t found[8];
+            const int nfound = dgb_odo_gpu_collect(thr_id, slot ^ 1, found, 8);
+            const double now = gpu_now_ms();
+            if (nfound < 0) {
+                odo_forget(thr_id);
+                gpu_worker_failed(thr_id, "odo kernel failed");
+                break;
+            }
+            gpu_batch_record(thr_id, pend_n, now - t_mark, ODO_AUTO_MAX);
+            t_mark = now;
+            gpu_worker_ok(thr_id);
+            odo_check_nonces(work, mythr, endiandata, key, found, nfound);
+            have = 0;
+        }
+        if (!throughput) break;
+        if (!serial) { have = 1; pend_n = throughput; slot ^= 1; }
+    }
 
     *hashes_done = n - first_nonce;
     pdata[19] = n;

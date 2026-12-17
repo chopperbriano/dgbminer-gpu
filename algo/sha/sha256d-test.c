@@ -49,6 +49,22 @@ int dgb_sha256d_selftest(void)
     return failures;
 }
 
+extern int dgb_selftest_pipe(const char *name, int thr,
+                             int (*launch)(int, int, uint32_t, uint32_t),
+                             int (*collect)(int, int, uint32_t *, int),
+                             int (*chk)(uint32_t, void *), void *ctx,
+                             uint32_t start, uint32_t batch);
+
+typedef struct { uint32_t *hdr; const uint32_t *target; } ShaPipeCtx;
+static int sha_pipe_chk(uint32_t nonce, void *p)
+{
+    ShaPipeCtx *c = (ShaPipeCtx *)p;
+    uint32_t vh[8];
+    c->hdr[19] = tswab(nonce);
+    sha256d_verify_cpu(vh, c->hdr);
+    return vh[7] <= c->target[7];
+}
+
 // Device checks for GPU slot thr (CUDA device dev). Returns failures.
 int dgb_sha256d_selftest_device(int thr, int dev)
 {
@@ -75,6 +91,9 @@ int dgb_sha256d_selftest_device(int thr, int dev)
     fprintf(stdout, "  sha256d: mining kernel: %d candidates, %d pass CPU check  %s\n",
             nf, good, ok ? "OK" : "FAIL");
     failures += !ok;
+    ShaPipeCtx pc = { hdr, target };
+    failures += dgb_selftest_pipe("sha256d:", thr, dgb_sha256d_gpu_launch, dgb_sha256d_gpu_collect,
+                                  sha_pipe_chk, &pc, 70000u, 1u << 14);
     dgb_sha256d_gpu_free(thr);
     return failures;
 }

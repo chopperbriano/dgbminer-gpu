@@ -70,34 +70,58 @@ int scanhash_sha256d_gpu(struct work *work, uint32_t max_nonce,
         be32enc(&endiandata[i], pdata[i]);
     dgb_sha256d_gpu_set_block_80(thr_id, endiandata, ptarget);
 
-    do {
-        uint32_t throughput = gpu_batch_next(thr_id, sha256d_batch_size(thr_id), SHA_AUTO_MAX);
-        if ((uint64_t)n + throughput > max_nonce)
-            throughput = max_nonce - n;
-        if (throughput == 0) break;
-
-        uint32_t found[8];
-        const double t0 = gpu_now_ms();
-        int nfound = dgb_sha256d_gpu_scan(thr_id, throughput, n, found, 8);
-        gpu_batch_record(thr_id, throughput, gpu_now_ms() - t0, SHA_AUTO_MAX);
-        if (nfound < 0) {
-            dgb_sha256d_gpu_free(thr_id);
-            g_inited[thr_id] = 0;
-            gpu_worker_failed(thr_id, "sha256d kernel failed");
-            break;
+    // Pipelined: batch k+1 is queued before batch k's nonces are read and
+    // checked on the CPU. DGB_SHA_SERIAL=1 runs one batch at a time.
+    const char *ser = getenv("DGB_SHA_SERIAL");
+    const int serial = ser && *ser && *ser != '0';
+    int have = 0, slot = 0;
+    uint32_t pend_n = 0;
+    double t_mark = 0.0;
+    for (;;) {
+        uint32_t throughput = 0;
+        if (n < max_nonce && !work_restart[thr_id].restart) {
+            throughput = gpu_batch_next(thr_id, sha256d_batch_size(thr_id), SHA_AUTO_MAX);
+            if ((uint64_t)n + throughput > max_nonce)
+                throughput = max_nonce - n;
         }
-        gpu_worker_ok(thr_id);
-        for (int k = 0; k < nfound; k++) {
-            uint32_t vhash[8];
-            endiandata[19] = swab32(found[k]);
-            sha256d_verify_cpu(vhash, endiandata);
-            if (valid_hash(vhash, ptarget)) {
-                pdata[19] = found[k];
-                submit_solution(work, vhash, mythr);
+        if (throughput) {
+            if (!have) t_mark = gpu_now_ms();
+            if (dgb_sha256d_gpu_launch(thr_id, slot, throughput, n) < 0) {
+                dgb_sha256d_gpu_free(thr_id);
+                g_inited[thr_id] = 0;
+                gpu_worker_failed(thr_id, "sha256d kernel failed");
+                break;
             }
+            n += throughput;
+            if (serial) { have = 1; pend_n = throughput; slot ^= 1; }
         }
-        n += throughput;
-    } while (n < max_nonce && !work_restart[thr_id].restart);
+        if (have) {
+            uint32_t found[8];
+            const int nfound = dgb_sha256d_gpu_collect(thr_id, slot ^ 1, found, 8);
+            const double now = gpu_now_ms();
+            if (nfound < 0) {
+                dgb_sha256d_gpu_free(thr_id);
+                g_inited[thr_id] = 0;
+                gpu_worker_failed(thr_id, "sha256d kernel failed");
+                break;
+            }
+            gpu_batch_record(thr_id, pend_n, now - t_mark, SHA_AUTO_MAX);
+            t_mark = now;
+            gpu_worker_ok(thr_id);
+            for (int k = 0; k < nfound; k++) {
+                uint32_t vhash[8];
+                endiandata[19] = swab32(found[k]);
+                sha256d_verify_cpu(vhash, endiandata);
+                if (valid_hash(vhash, ptarget)) {
+                    pdata[19] = found[k];
+                    submit_solution(work, vhash, mythr);
+                }
+            }
+            have = 0;
+        }
+        if (!throughput) break;
+        if (!serial) { have = 1; pend_n = throughput; slot ^= 1; }
+    }
 
     *hashes_done = n - first_nonce;
     pdata[19] = n;

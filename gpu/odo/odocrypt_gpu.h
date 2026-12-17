@@ -85,6 +85,11 @@ int  dgb_odo_spec_ptx_check(const DgbOdoTables *t, const char *dump_path);
 // on a CUDA error.
 int  dgb_odo_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
                       uint32_t *nonces, int max_nonces);
+// The same in two steps, for pipelining: launch queues a batch into result
+// slot 0 or 1 and returns (0, or -1 on error); collect waits for that slot
+// and returns its nonces like scan.
+int  dgb_odo_gpu_launch(int thr_id, int slot, uint32_t throughput, uint32_t startNonce);
+int  dgb_odo_gpu_collect(int thr_id, int slot, uint32_t *nonces, int max_nonces);
 // Hash one nonce on the device (diagnostics). Returns 0 on success.
 int  dgb_odo_gpu_hash_one(int thr_id, uint32_t nonce, uint32_t out[8]);
 // Run the device hash code on the host, for validation without a GPU.

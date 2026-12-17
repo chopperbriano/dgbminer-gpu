@@ -162,9 +162,12 @@ static void sha_precompute(Sha256dPre *p, const uint32_t endiandata[20], const u
     p->target7 = target[7];
 }
 
-static uint32_t *g_d_res[MAX_GPUS] = { NULL };
-static uint32_t *g_h_res[MAX_GPUS] = { NULL };
-static int       g_init[MAX_GPUS]  = { 0 };
+// Two result slots, so batch k+1 runs while the host reads batch k.
+#define SHA_RES_WORDS (1 + SHA_MAX_RESULTS)
+static uint32_t   *g_d_res[MAX_GPUS] = { NULL };   // [2][SHA_RES_WORDS]
+static uint32_t   *g_h_res[MAX_GPUS] = { NULL };   // pinned, [2][SHA_RES_WORDS]
+static cudaEvent_t g_ev[MAX_GPUS][2];
+static int         g_init[MAX_GPUS]  = { 0 };
 
 static int sha_check(const char *what)
 {
@@ -179,9 +182,14 @@ extern "C" int dgb_sha256d_gpu_init(int thr_id, int device_id)
     if (thr_id < 0 || thr_id >= MAX_GPUS) return -1;
     if (g_init[thr_id]) return 0;
     if (cudaSetDevice(device_id) != cudaSuccess) return sha_check("cudaSetDevice");
-    if (cudaMalloc(&g_d_res[thr_id], (1 + SHA_MAX_RESULTS) * sizeof(uint32_t)) != cudaSuccess ||
-        cudaMallocHost(&g_h_res[thr_id], (1 + SHA_MAX_RESULTS) * sizeof(uint32_t)) != cudaSuccess)
+    if (cudaMalloc(&g_d_res[thr_id], 2 * SHA_RES_WORDS * sizeof(uint32_t)) != cudaSuccess ||
+        cudaMallocHost(&g_h_res[thr_id], 2 * SHA_RES_WORDS * sizeof(uint32_t)) != cudaSuccess)
         return sha_check("alloc");
+    // Blocking sync: the next batch is already queued while the host waits.
+    for (int s = 0; s < 2; s++)
+        if (cudaEventCreateWithFlags(&g_ev[thr_id][s], cudaEventDisableTiming | cudaEventBlockingSync)
+                != cudaSuccess)
+            return sha_check("event");
     g_init[thr_id] = 1;
     return 0;
 }
@@ -192,6 +200,8 @@ extern "C" void dgb_sha256d_gpu_free(int thr_id)
     cudaDeviceSynchronize();
     cudaFree(g_d_res[thr_id]);     g_d_res[thr_id] = NULL;
     cudaFreeHost(g_h_res[thr_id]); g_h_res[thr_id] = NULL;
+    for (int s = 0; s < 2; s++)
+        if (g_ev[thr_id][s]) { cudaEventDestroy(g_ev[thr_id][s]); g_ev[thr_id][s] = NULL; }
     g_init[thr_id] = 0;
 }
 
@@ -204,23 +214,39 @@ extern "C" void dgb_sha256d_gpu_set_block_80(int thr_id, const void *endiandata,
     cudaMemcpyToSymbol(c_pre, &p, sizeof(p), 0, cudaMemcpyHostToDevice);
 }
 
+// Queue one batch into result slot (0 or 1) and return without waiting.
+extern "C" int dgb_sha256d_gpu_launch(int thr_id, int slot, uint32_t throughput, uint32_t startNonce)
+{
+    slot &= 1;
+    uint32_t *d_res = g_d_res[thr_id] + slot * SHA_RES_WORDS;
+    cudaMemsetAsync(d_res, 0, sizeof(uint32_t));
+    const dim3 block(SHA_TPB);
+    const dim3 grid((throughput + SHA_TPB - 1) / SHA_TPB);
+    sha256d_gpu_hash_80<<<grid, block>>>(throughput, startNonce, d_res);
+    cudaMemcpyAsync(g_h_res[thr_id] + slot * SHA_RES_WORDS, d_res, SHA_RES_WORDS * sizeof(uint32_t),
+                    cudaMemcpyDeviceToHost, 0);
+    cudaEventRecord(g_ev[thr_id][slot], 0);
+    return sha_check("hash_80 launch");
+}
+
+// Wait for slot's batch; its winning nonces, or -1 on a CUDA error.
+extern "C" int dgb_sha256d_gpu_collect(int thr_id, int slot, uint32_t *nonces, int max_nonces)
+{
+    slot &= 1;
+    if (cudaEventSynchronize(g_ev[thr_id][slot]) != cudaSuccess) return sha_check("hash_80 wait");
+    const uint32_t *res = g_h_res[thr_id] + slot * SHA_RES_WORDS;
+    int count = (int)res[0];
+    if (count > SHA_MAX_RESULTS) count = SHA_MAX_RESULTS;
+    if (count > max_nonces) count = max_nonces;
+    for (int i = 0; i < count; i++) nonces[i] = res[1 + i];
+    return count;
+}
+
 extern "C" int dgb_sha256d_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
                                     uint32_t *nonces, int max_nonces)
 {
-    cudaMemsetAsync(g_d_res[thr_id], 0, sizeof(uint32_t));
-    const dim3 block(SHA_TPB);
-    const dim3 grid((throughput + SHA_TPB - 1) / SHA_TPB);
-    sha256d_gpu_hash_80<<<grid, block>>>(throughput, startNonce, g_d_res[thr_id]);
-    if (sha_check("hash_80 launch")) return -1;
-    if (cudaMemcpy(g_h_res[thr_id], g_d_res[thr_id], (1 + SHA_MAX_RESULTS) * sizeof(uint32_t),
-                   cudaMemcpyDeviceToHost) != cudaSuccess)
-        return sha_check("hash_80 result copy");
-
-    int count = (int)g_h_res[thr_id][0];
-    if (count > SHA_MAX_RESULTS) count = SHA_MAX_RESULTS;
-    if (count > max_nonces) count = max_nonces;
-    for (int i = 0; i < count; i++) nonces[i] = g_h_res[thr_id][1 + i];
-    return count;
+    if (dgb_sha256d_gpu_launch(thr_id, 0, throughput, startNonce) < 0) return -1;
+    return dgb_sha256d_gpu_collect(thr_id, 0, nonces, max_nonces);
 }
 
 // Same code as the kernel, run on the host. out[8] = digest as LE words

@@ -335,8 +335,9 @@ void scrypt_pbkdf_in_k(uint32_t threads, uint32_t startNonce, uint4 *__restrict_
     sc_store((uint32_t *)(g_X + (size_t)tid * 8), X);
 }
 
-template <int GAP>
-__global__ __launch_bounds__(SC_TPB_ROMIX)
+// MB: blocks per SM to compile for; 6 = "thread6" (80 registers).
+template <int GAP, int MB = 1>
+__global__ __launch_bounds__(SC_TPB_ROMIX, MB)
 void scrypt_romix_k(uint32_t threads, uint32_t N, uint4 *__restrict__ g_X, uint32_t *__restrict__ g_V)
 {
     const uint32_t tid = blockDim.x * blockIdx.x + threadIdx.x;
@@ -353,9 +354,13 @@ void scrypt_romix_k(uint32_t threads, uint32_t N, uint4 *__restrict__ g_X, uint3
 // Resident blocks per SM the "warp" kernel is compiled for (register cap):
 // gap 1: 72 registers (a few bytes of spill, L1-resident), the same 7
 // blocks/SM as the "thread" kernel on Pascal; uncapped it takes 93-126.
+// "warp6" and "thread6" build gaps 2-16 for 6 blocks/SM instead of 5 (80
+// registers instead of 94-96, ~100 bytes of spill to L1 on sm_89): more
+// warps to hide the scratchpad reads, if the spills cost less than that
+// gains. The miner times them like the other layouts.
 #define SC_W_MINB(GAP) ((GAP) == 1 ? 7 : 5)
-template <int GAP>
-__global__ __launch_bounds__(SC_TPB_ROMIX, SC_W_MINB(GAP))
+template <int GAP, int MB = SC_W_MINB(GAP)>
+__global__ __launch_bounds__(SC_TPB_ROMIX, MB)
 void scrypt_romix_w(uint32_t threads, uint32_t N, uint32_t stride, uint4 *__restrict__ g_X,
                     uint4 *__restrict__ g_V)
 {
@@ -432,9 +437,11 @@ struct ScryptThr {
     uint32_t  N, gap, batch;
     uint4    *d_X;
     uint32_t *d_V;
-    uint32_t *d_res;
-    uint32_t *h_res;
+    uint32_t *d_res;    // [2][SC_RES_WORDS]: batch k+1 runs while the host reads k
+    uint32_t *h_res;    // pinned, same shape
+    cudaEvent_t ev[2];
 };
+#define SC_RES_WORDS (1 + SC_MAX_RESULTS)
 static ScryptThr g_thr[MAX_GPUS];
 // Layout the next init sizes the batch for (-1: either, smaller wave).
 static int g_pref[MAX_GPUS] = { -1, -1, -1, -1, -1, -1, -1, -1,
@@ -458,14 +465,20 @@ static void sc_precompute(ScryptPre *p, const uint32_t pdata[20], const uint32_t
     p->target7 = target ? target[7] : 0;
 }
 
-static const char *const g_layout_name[DGB_SCRYPT_LAYOUTS] = { "thread", "warp" };
+static const char *const g_layout_name[DGB_SCRYPT_LAYOUTS] = { "thread", "warp", "warp6", "thread6" };
 
 template <int GAP>
 static int sc_occ(int layout)
 {
     int nb = 0;
-    if (layout) cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, scrypt_romix_w<GAP>, SC_TPB_ROMIX, 0);
-    else        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, scrypt_romix_k<GAP>, SC_TPB_ROMIX, 0);
+    if (layout == 2 && GAP > 1)
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, scrypt_romix_w<GAP, 6>, SC_TPB_ROMIX, 0);
+    else if (layout == 3 && GAP > 1)
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, scrypt_romix_k<GAP, 6>, SC_TPB_ROMIX, 0);
+    else if (layout == 1 || layout == 2)
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, scrypt_romix_w<GAP>, SC_TPB_ROMIX, 0);
+    else
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, scrypt_romix_k<GAP>, SC_TPB_ROMIX, 0);
     return nb;
 }
 
@@ -508,7 +521,8 @@ extern "C" int dgb_scrypt_layout_parse(const char *s)
 extern "C" int dgb_scrypt_gpu_set_layout(int thr_id, int layout)
 {
     if (thr_id < 0 || thr_id >= MAX_GPUS || layout < 0 || layout >= DGB_SCRYPT_LAYOUTS) return -1;
-    if (layout == 1 && g_thr[thr_id].init && !g_thr[thr_id].w_ok) return -1;
+    if ((layout == 1 || layout == 2) && g_thr[thr_id].init && !g_thr[thr_id].w_ok) return -1;
+    if (layout >= 2 && g_thr[thr_id].init && g_thr[thr_id].gap < 2) return -1;   // same as warp/thread
     g_thr[thr_id].layout = layout;
     return 0;
 }
@@ -583,14 +597,19 @@ extern "C" int dgb_scrypt_gpu_init(int thr_id, int device_id, uint32_t N, uint32
     const size_t v_bytes = (size_t)batch * (N / gap) * 128;
     if (cudaMalloc(&t->d_V, v_bytes) != cudaSuccess ||
         cudaMalloc(&t->d_X, (size_t)batch * 128) != cudaSuccess ||
-        cudaMalloc(&t->d_res, (1 + SC_MAX_RESULTS) * sizeof(uint32_t)) != cudaSuccess ||
-        cudaMallocHost(&t->h_res, (1 + SC_MAX_RESULTS) * sizeof(uint32_t)) != cudaSuccess)
+        cudaMalloc(&t->d_res, 2 * SC_RES_WORDS * sizeof(uint32_t)) != cudaSuccess ||
+        cudaMallocHost(&t->h_res, 2 * SC_RES_WORDS * sizeof(uint32_t)) != cudaSuccess)
         return sc_check("alloc");
+    for (int s = 0; s < 2; s++)
+        if (cudaEventCreateWithFlags(&t->ev[s], cudaEventDisableTiming | cudaEventBlockingSync)
+                != cudaSuccess)
+            return sc_check("event");
 
     t->N = N; t->gap = gap; t->batch = batch; t->init = 1;
     t->w_ok = v_bytes / 16 < ((uint64_t)1 << 32);
     t->layout = (g_pref[thr_id] >= 0) ? g_pref[thr_id] : 1;
-    if (t->layout == 1 && !t->w_ok) t->layout = 0;
+    if (t->layout >= 2 && gap < 2) t->layout -= 2;           // warp6 -> warp, thread6 -> thread
+    if ((t->layout == 1 || t->layout == 2) && !t->w_ok) t->layout = 0;
     if (desc && desc_len > 0)
         snprintf(desc, desc_len, "batch %u, lookup-gap %u, %d blocks/SM, scratchpad %.2f GB",
                  batch, gap, sc_romix_blocks_per_sm(gap, g_pref[thr_id]), (double)v_bytes / (1024.0 * 1024.0 * 1024.0));
@@ -608,6 +627,8 @@ extern "C" void dgb_scrypt_gpu_free(int thr_id)
     ScryptThr *t = &g_thr[thr_id];
     cudaDeviceSynchronize();
     cudaFree(t->d_V); cudaFree(t->d_X); cudaFree(t->d_res); cudaFreeHost(t->h_res);
+    for (int s = 0; s < 2; s++)
+        if (t->ev[s]) cudaEventDestroy(t->ev[s]);
     memset(t, 0, sizeof(*t));
 }
 
@@ -627,6 +648,24 @@ static void sc_launch_in_romix(ScryptThr *t, uint32_t throughput, uint32_t start
     const dim3 gr((throughput + SC_TPB_ROMIX - 1) / SC_TPB_ROMIX), br(SC_TPB_ROMIX);
     uint4 *V4 = (uint4 *)t->d_V;
     scrypt_pbkdf_in_k<<<gs, bs>>>(throughput, startNonce, t->d_X);
+    if (t->layout == 3) {
+        switch (t->gap) {
+        case 2:  scrypt_romix_k<2, 6><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
+        case 4:  scrypt_romix_k<4, 6><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
+        case 8:  scrypt_romix_k<8, 6><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
+        default: scrypt_romix_k<16, 6><<<gr, br>>>(throughput, t->N, t->d_X, t->d_V); break;
+        }
+        return;
+    }
+    if (t->layout == 2) {
+        switch (t->gap) {
+        case 2:  scrypt_romix_w<2, 6><<<gr, br>>>(throughput, t->N, t->batch, t->d_X, V4); break;
+        case 4:  scrypt_romix_w<4, 6><<<gr, br>>>(throughput, t->N, t->batch, t->d_X, V4); break;
+        case 8:  scrypt_romix_w<8, 6><<<gr, br>>>(throughput, t->N, t->batch, t->d_X, V4); break;
+        default: scrypt_romix_w<16, 6><<<gr, br>>>(throughput, t->N, t->batch, t->d_X, V4); break;
+        }
+        return;
+    }
     if (t->layout == 1) {
         switch (t->gap) {
         case 1:  scrypt_romix_w<1><<<gr, br>>>(throughput, t->N, t->batch, t->d_X, V4); break;
@@ -663,27 +702,44 @@ extern "C" int dgb_scrypt_gpu_check(int thr_id, uint32_t throughput, uint32_t st
     return rc ? -1 : (int)throughput;
 }
 
-extern "C" int dgb_scrypt_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
-                                   uint32_t *nonces, int max_nonces)
+// Queue one batch into result slot (0 or 1) and return without waiting.
+// The next batch's pbkdf_in overwrites X only after this one's pbkdf_out
+// (one stream), so only the results need two slots.
+extern "C" int dgb_scrypt_gpu_launch(int thr_id, int slot, uint32_t throughput, uint32_t startNonce)
 {
     ScryptThr *t = &g_thr[thr_id];
     if (throughput > t->batch) throughput = t->batch;
-
-    cudaMemsetAsync(t->d_res, 0, sizeof(uint32_t));
+    slot &= 1;
+    uint32_t *d_res = t->d_res + slot * SC_RES_WORDS;
+    cudaMemsetAsync(d_res, 0, sizeof(uint32_t));
     const dim3 gs((throughput + SC_TPB_SHA - 1) / SC_TPB_SHA), bs(SC_TPB_SHA);
-
     sc_launch_in_romix(t, throughput, startNonce);
-    scrypt_pbkdf_out_k<<<gs, bs>>>(throughput, startNonce, t->d_X, t->d_res);
-    if (sc_check("kernel launch")) return -1;
+    scrypt_pbkdf_out_k<<<gs, bs>>>(throughput, startNonce, t->d_X, d_res);
+    cudaMemcpyAsync(t->h_res + slot * SC_RES_WORDS, d_res, SC_RES_WORDS * sizeof(uint32_t),
+                    cudaMemcpyDeviceToHost, 0);
+    cudaEventRecord(t->ev[slot], 0);
+    return sc_check("kernel launch");
+}
 
-    if (cudaMemcpy(t->h_res, t->d_res, (1 + SC_MAX_RESULTS) * sizeof(uint32_t),
-                   cudaMemcpyDeviceToHost) != cudaSuccess)
-        return sc_check("result copy");
-    int count = (int)t->h_res[0];
+// Wait for slot's batch; its winning nonces, or -1 on a CUDA error.
+extern "C" int dgb_scrypt_gpu_collect(int thr_id, int slot, uint32_t *nonces, int max_nonces)
+{
+    ScryptThr *t = &g_thr[thr_id];
+    slot &= 1;
+    if (cudaEventSynchronize(t->ev[slot]) != cudaSuccess) return sc_check("kernel wait");
+    const uint32_t *res = t->h_res + slot * SC_RES_WORDS;
+    int count = (int)res[0];
     if (count > SC_MAX_RESULTS) count = SC_MAX_RESULTS;
     if (count > max_nonces) count = max_nonces;
-    for (int i = 0; i < count; i++) nonces[i] = t->h_res[1 + i];
+    for (int i = 0; i < count; i++) nonces[i] = res[1 + i];
     return count;
+}
+
+extern "C" int dgb_scrypt_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
+                                   uint32_t *nonces, int max_nonces)
+{
+    if (dgb_scrypt_gpu_launch(thr_id, 0, throughput, startNonce) < 0) return -1;
+    return dgb_scrypt_gpu_collect(thr_id, 0, nonces, max_nonces);
 }
 
 // Kernel hashing code run on the host. out = hash as 8 LE words.

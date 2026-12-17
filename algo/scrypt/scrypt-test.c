@@ -70,6 +70,22 @@ int dgb_scrypt_selftest(void)
 
 // Device checks for GPU slot thr (CUDA device dev), at every lookup gap
 // the miner may pick (1 to 16) in every layout. Returns failures.
+extern int dgb_selftest_pipe(const char *name, int thr,
+                             int (*launch)(int, int, uint32_t, uint32_t),
+                             int (*collect)(int, int, uint32_t *, int),
+                             int (*chk)(uint32_t, void *), void *ctx,
+                             uint32_t start, uint32_t batch);
+
+typedef struct { uint32_t *hdr; const uint32_t *target; } ScPipeCtx;
+static int sc_pipe_chk(uint32_t nonce, void *p)
+{
+    ScPipeCtx *c = (ScPipeCtx *)p;
+    uint32_t vh[8];
+    c->hdr[19] = nonce;
+    dgb_scrypt_ref_header(c->hdr, 1024, vh);
+    return vh[7] <= c->target[7];
+}
+
 int dgb_scrypt_selftest_device(int thr, int dev)
 {
     int failures = 0;
@@ -96,7 +112,8 @@ int dgb_scrypt_selftest_device(int thr, int dev)
             for (int i = 0; i < 7; i++) target[i] = 0xffffffffu;
             target[7] = 0x00ffffffu;   // ~1 hit per 256 hashes
             if (dgb_scrypt_gpu_set_layout(thr, lay) != 0) {
-                fprintf(stdout, "  scrypt/%-6s not available on this GPU\n", dgb_scrypt_layout_name(lay));
+                if (!(lay >= 2 && gap == 1))   // the 6 forms are warp/thread at gap 1
+                    fprintf(stdout, "  scrypt/%-6s not available on this GPU\n", dgb_scrypt_layout_name(lay));
                 continue;
             }
             dgb_scrypt_gpu_set_block_80(thr, hdr, target);
@@ -126,6 +143,17 @@ int dgb_scrypt_selftest_device(int thr, int dev)
             fprintf(stdout, "  scrypt/%-6s gap %u: hashes %d/%d match, %d candidates, %d pass CPU check  %s\n",
                     dgb_scrypt_layout_name(lay), gap, match, total, nf, good, ok ? "OK" : "FAIL");
             failures += !ok;
+
+            // Queued batches (mining runs one ahead): ~4 hits in 4096.
+            uint32_t pt[8];
+            memcpy(pt, target, sizeof(pt));
+            pt[7] = 0x003fffffu;
+            dgb_scrypt_gpu_set_block_80(thr, hdr, pt);
+            char nm[24];
+            snprintf(nm, sizeof(nm), "scrypt/%s:", dgb_scrypt_layout_name(lay));
+            ScPipeCtx pc = { hdr, pt };
+            failures += dgb_selftest_pipe(nm, thr, dgb_scrypt_gpu_launch, dgb_scrypt_gpu_collect,
+                                          sc_pipe_chk, &pc, 90000u, batch < 4096 ? batch : 4096);
         }
         free(h7);
         dgb_scrypt_gpu_free(thr);

@@ -49,15 +49,17 @@ foreach ($a in $Algos) {
   Add-Run $a "default" @{}
   if ($Quick) { continue }
   switch ($a) {
+    "sha256d" { Add-Run $a "one batch at a time" @{ DGB_SHA_SERIAL = "1" } }
     "skein"  { Add-Run $a "legacy kernel" @{ DGB_SKEIN_LEGACY = "1" } }
     "qubit"  {
       Add-Run $a "legacy kernels" @{ DGB_QUBIT_LEGACY = "1" }
-      if ($Full) { foreach ($l in @("4t", "sp32", "sp16", "4t+x", "sp32+x", "sp16+x")) { Add-Run $a "kernel $l" @{ DGB_QUBIT_AES = $l } } }
+      if ($Full) { foreach ($l in @("4t", "sp32", "sp16", "4t+x", "sp32+x", "sp16+x", "sp16+x6")) { Add-Run $a "kernel $l" @{ DGB_QUBIT_AES = $l } } }
     }
-    "odo"    { Add-Run $a "generic kernel" @{ DGB_ODO_GENERIC = "1" }; Add-Run $a "epoch kernel" @{ DGB_ODO_EPOCH = "1" }; Add-Run $a "epoch-mh kernel" @{ DGB_ODO_EPOCH = "mh" } }
+    "odo"    { Add-Run $a "generic kernel" @{ DGB_ODO_GENERIC = "1" }; Add-Run $a "epoch kernel" @{ DGB_ODO_EPOCH = "1" }; Add-Run $a "epoch-mh kernel" @{ DGB_ODO_EPOCH = "mh" }; Add-Run $a "one batch at a time" @{ DGB_ODO_SERIAL = "1" } }
     "scrypt" {
+      Add-Run $a "one batch at a time" @{ DGB_SCRYPT_SERIAL = "1" }
       if ($Full) {
-        foreach ($g in @("1", "2", "4")) { foreach ($l in @("thread", "warp")) {
+        foreach ($g in @("1", "2", "4", "8")) { foreach ($l in @("thread", "warp", "thread6", "warp6")) {
           Add-Run $a "gap $g $l" @{ DGB_SCRYPT_GAP = $g; DGB_SCRYPT_LAYOUT = $l } } }
       }
     }

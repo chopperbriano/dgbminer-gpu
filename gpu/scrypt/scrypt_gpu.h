@@ -22,11 +22,19 @@ void dgb_scrypt_gpu_set_block_80(int thr_id, const uint32_t pdata[20],
                                  const uint32_t target[8]);
 // Scan up to the batch size. Writes candidate nonces (hash word 7 <= target
 // word 7) and returns how many, or -1 on a CUDA error.
+// Pipelining: launch queues a batch into result slot 0 or 1 (0, or -1 on
+// error); collect waits for that slot and returns its nonces like scan.
+int  dgb_scrypt_gpu_launch(int thr_id, int slot, uint32_t throughput, uint32_t startNonce);
+int  dgb_scrypt_gpu_collect(int thr_id, int slot, uint32_t *nonces, int max_nonces);
 int  dgb_scrypt_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
                          uint32_t *nonces, int max_nonces);
 // Scratchpad layouts (see scrypt_gpu.cu): 0 "thread", 1 "warp" (default
-// after init). Both share the allocation; switch any time between scans.
-#define DGB_SCRYPT_LAYOUTS 2
+// after init), and for lookup gap 2 and up 2 "warp6" and 3 "thread6": the
+// same compiled for 6 blocks per SM. All share the allocation; switch any
+// time between scans (a 6 form only fills an SM when the batch was sized
+// for it: prefer_layout 2 or 3).
+#define DGB_SCRYPT_LAYOUTS 4
+#define DGB_SCRYPT_LAYOUT_6(l) ((l) >= 2)
 int  dgb_scrypt_gpu_set_layout(int thr_id, int layout);   // 0, or -1 if unusable
 int  dgb_scrypt_gpu_layout(int thr_id);
 // Layout the next init sizes its batch (one resident wave) for; -1 = the

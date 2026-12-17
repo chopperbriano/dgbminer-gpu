@@ -30,7 +30,7 @@ uint32_t dgb_qubit_gpu_collect(int thr_id, int slot, uint32_t *secNonce);
 // (16 copies); 3..5 are the same with simd's message expansion fused into
 // the simd+echo kernel ("4t+x", "sp32+x", "sp16+x").
 // The miner checks each against the CPU and times them per GPU.
-#define DGB_QUBIT_AES_COUNT 6
+#define DGB_QUBIT_AES_COUNT 7
 int         dgb_qubit_gpu_aes_count(int thr_id);   // 1 on the legacy path
 void        dgb_qubit_gpu_set_aes(int thr_id, int aes);
 const char *dgb_qubit_aes_name(int aes);

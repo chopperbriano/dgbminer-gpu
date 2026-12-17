@@ -128,6 +128,23 @@ int dgb_odo_selftest(void)
 }
 
 #ifdef USE_CUDA
+extern int dgb_selftest_pipe(const char *name, int thr,
+                             int (*launch)(int, int, uint32_t, uint32_t),
+                             int (*collect)(int, int, uint32_t *, int),
+                             int (*chk)(uint32_t, void *), void *ctx,
+                             uint32_t start, uint32_t batch);
+
+typedef struct { const uint32_t *hdr; const uint32_t *target; uint32_t key; } OdoPipeCtx;
+static int odo_pipe_chk(uint32_t nonce, void *p)
+{
+    OdoPipeCtx *c = (OdoPipeCtx *)p;
+    uint32_t h[20], vh[8];
+    memcpy(h, c->hdr, sizeof(h));
+    h[19] = odo_t_swab(nonce);
+    odo_hash_80_cpu(c->key, h, vh);
+    return hash_le_target(vh, c->target);
+}
+
 // Device checks for GPU slot thr (CUDA device dev). Returns failures.
 int dgb_odo_selftest_device(int thr, int dev)
 {
@@ -221,6 +238,12 @@ int dgb_odo_selftest_device(int thr, int dev)
                 dev_ok ? "OK" : "FAIL", nf, good, pmatch, ncpu,
                 dev_ok && scan_ok && pool_ok ? "OK" : "FAIL");
         failures += !(dev_ok && scan_ok && pool_ok);
+
+        static const char *const pname[3] = { "odo/generic:", "odo/epoch:", "odo/epoch-mh:" };
+        const char *nm = pname[kind];
+        OdoPipeCtx pc = { hdr, target, key };
+        failures += dgb_selftest_pipe(nm, thr, dgb_odo_gpu_launch, dgb_odo_gpu_collect,
+                                      odo_pipe_chk, &pc, 200000u, 1u << 14);
     }
 
     // The next epoch, built on a background thread while this one is

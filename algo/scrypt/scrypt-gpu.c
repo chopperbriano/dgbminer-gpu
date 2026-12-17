@@ -87,6 +87,26 @@ static void sc_cat(char *line, size_t len, const char *fmt, ...)
 // compute to bandwidth ratio. DGB_SCRYPT_GAP=1|2|4|8|16 and
 // DGB_SCRYPT_LAYOUT=thread|warp force a choice. Returns 0, or -1 if nothing
 // passed the check.
+// Check layout l (set on the worker) against the CPU and time it; the
+// fastest so far becomes the pick.
+static void scrypt_try_layout(int thr_id, uint32_t N, const uint32_t pdata[20], uint32_t gap,
+                              int l, char *line, size_t len, double *best_rate)
+{
+    if (!scrypt_layout_ok(thr_id, N, pdata)) {
+        applog(LOG_WARNING, "GPU #%d: scrypt gap %u layout %s failed the CPU check, not used",
+               thr_id, gap, dgb_scrypt_layout_name(l));
+        sc_cat(line, len, " %s FAIL", dgb_scrypt_layout_name(l));
+        return;
+    }
+    const double rate = scrypt_time(thr_id);
+    sc_cat(line, len, " %s %.0f", dgb_scrypt_layout_name(l), rate);
+    if (rate > *best_rate) {
+        *best_rate = rate;
+        g_pick[thr_id].gap = gap;
+        g_pick[thr_id].layout = l;
+    }
+}
+
 static int scrypt_pick(int thr_id, int device_id, uint32_t N, uint32_t cap,
                        const uint32_t pdata[20], const uint32_t ptarget[8])
 {
@@ -118,22 +138,25 @@ static int scrypt_pick(int thr_id, int device_id, uint32_t N, uint32_t cap,
         dgb_scrypt_gpu_set_block_80(thr_id, pdata, ptarget);
         for (int l = 0; l < DGB_SCRYPT_LAYOUTS; l++) {
             if (forced_lay >= 0 && l != forced_lay) continue;
+            // the 6 forms fit more blocks per SM than this batch was sized
+            // for: they get their own allocation below
+            if (DGB_SCRYPT_LAYOUT_6(l) && forced_lay != l) continue;
             if (dgb_scrypt_gpu_set_layout(thr_id, l) != 0) continue;
-            if (!scrypt_layout_ok(thr_id, N, pdata)) {
-                applog(LOG_WARNING, "GPU #%d: scrypt gap %u layout %s failed the CPU check, not used",
-                       thr_id, gap, dgb_scrypt_layout_name(l));
-                sc_cat(line, sizeof(line), " %s FAIL", dgb_scrypt_layout_name(l));
-                continue;
-            }
-            const double rate = scrypt_time(thr_id);
-            sc_cat(line, sizeof(line), " %s %.0f", dgb_scrypt_layout_name(l), rate);
-            if (rate > best_rate) {
-                best_rate = rate;
-                g_pick[thr_id].gap = gap;
-                g_pick[thr_id].layout = l;
-            }
+            scrypt_try_layout(thr_id, N, pdata, gap, l, line, sizeof(line), &best_rate);
         }
         dgb_scrypt_gpu_free(thr_id);
+        if (forced_lay < 0 && gap >= 2) {
+            dgb_scrypt_gpu_prefer_gap(thr_id, gap);
+            dgb_scrypt_gpu_prefer_layout(thr_id, 2);
+            if (dgb_scrypt_gpu_init(thr_id, device_id, N, cap, NULL, 0) == 0 &&
+                dgb_scrypt_gpu_gap(thr_id) == gap) {
+                dgb_scrypt_gpu_set_block_80(thr_id, pdata, ptarget);
+                for (int l = 2; l < DGB_SCRYPT_LAYOUTS; l++)
+                    if (dgb_scrypt_gpu_set_layout(thr_id, l) == 0)
+                        scrypt_try_layout(thr_id, N, pdata, gap, l, line, sizeof(line), &best_rate);
+            }
+            dgb_scrypt_gpu_free(thr_id);
+        }
     }
     if (best_rate < 0.) return -1;
     applog(LOG_INFO, "GPU #%d: scrypt gap %u, layout %s (kH/s: %s)", thr_id,
@@ -209,36 +232,57 @@ int scanhash_scrypt_gpu(struct work *work, uint32_t max_nonce,
     dgb_scrypt_gpu_set_block_80(thr_id, pdata, ptarget);
 
     const uint32_t batch = dgb_scrypt_gpu_batch(thr_id);
-    do {
-        uint32_t throughput = batch;
-        if ((uint64_t)n + throughput > max_nonce)
-            throughput = max_nonce - n;
-        if (throughput == 0) break;
-
-        uint32_t found[8];
-        int nfound = dgb_scrypt_gpu_scan(thr_id, throughput, n, found, 8);
-        if (nfound < 0) {
-            dgb_scrypt_gpu_free(thr_id);
-            g_inited[thr_id] = 0;
-            gpu_worker_failed(thr_id, "scrypt kernel failed");
-            break;
+    // Pipelined: batch k+1 is queued before batch k's nonces are read and
+    // re-hashed on the CPU (a full scrypt each). DGB_SCRYPT_SERIAL=1 runs
+    // one batch at a time.
+    const char *ser = getenv("DGB_SCRYPT_SERIAL");
+    const int serial = ser && *ser && *ser != '0';
+    int have = 0, slot = 0;
+    for (;;) {
+        uint32_t throughput = 0;
+        if (n < max_nonce && !work_restart[thr_id].restart) {
+            throughput = batch;
+            if ((uint64_t)n + throughput > max_nonce)
+                throughput = max_nonce - n;
         }
-        gpu_worker_ok(thr_id);
-        for (int k = 0; k < nfound; k++) {
-            uint32_t hdr[20], vhash[8];
-            memcpy(hdr, pdata, 80);
-            hdr[19] = found[k];
-            dgb_scrypt_ref_header(hdr, N, vhash);
-            if (valid_hash(vhash, ptarget)) {
-                pdata[19] = found[k];
-                submit_solution(work, vhash, mythr);
-            } else if (!opt_benchmark) {
-                applog(LOG_WARNING, "GPU #%d: scrypt nonce %08x failed CPU check",
-                       thr_id, found[k]);
+        if (throughput) {
+            if (dgb_scrypt_gpu_launch(thr_id, slot, throughput, n) < 0) {
+                dgb_scrypt_gpu_free(thr_id);
+                g_inited[thr_id] = 0;
+                gpu_worker_failed(thr_id, "scrypt kernel failed");
+                break;
             }
+            n += throughput;
+            if (serial) { have = 1; slot ^= 1; }
         }
-        n += throughput;
-    } while (n < max_nonce && !work_restart[thr_id].restart);
+        if (have) {
+            uint32_t found[8];
+            const int nfound = dgb_scrypt_gpu_collect(thr_id, slot ^ 1, found, 8);
+            if (nfound < 0) {
+                dgb_scrypt_gpu_free(thr_id);
+                g_inited[thr_id] = 0;
+                gpu_worker_failed(thr_id, "scrypt kernel failed");
+                break;
+            }
+            gpu_worker_ok(thr_id);
+            for (int k = 0; k < nfound; k++) {
+                uint32_t hdr[20], vhash[8];
+                memcpy(hdr, pdata, 80);
+                hdr[19] = found[k];
+                dgb_scrypt_ref_header(hdr, N, vhash);
+                if (valid_hash(vhash, ptarget)) {
+                    pdata[19] = found[k];
+                    submit_solution(work, vhash, mythr);
+                } else if (!opt_benchmark) {
+                    applog(LOG_WARNING, "GPU #%d: scrypt nonce %08x failed CPU check",
+                           thr_id, found[k]);
+                }
+            }
+            have = 0;
+        }
+        if (!throughput) break;
+        if (!serial) { have = 1; slot ^= 1; }
+    }
 
     *hashes_done = n - first_nonce;
     pdata[19] = n;

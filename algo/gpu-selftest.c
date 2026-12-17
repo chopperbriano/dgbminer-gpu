@@ -147,6 +147,44 @@ static int pipe_check(const char *name, int skein, cpu_fn cpu, uint32_t hdr[20],
     return !ok;
 }
 
+// The same check for the kernels with a launch/collect pair that returns
+// every hit (up to 8 a batch): odo, sha256d, scrypt. chk(nonce, ctx) is 1
+// when the CPU hash of that nonce meets the target. Returns 1 on failure.
+int dgb_selftest_pipe(const char *name, int thr,
+                      int (*launch)(int, int, uint32_t, uint32_t),
+                      int (*collect)(int, int, uint32_t *, int),
+                      int (*chk)(uint32_t, void *), void *ctx,
+                      uint32_t start, uint32_t batch)
+{
+    enum { CAP = 8 };
+    uint32_t seq[2][CAP], pip[2][CAP];
+    int ns[2] = { -1, -1 }, np[2] = { -1, -1 }, bad = 0;
+    for (int b = 0; b < 2; b++) {            // one at a time
+        if (launch(thr, 0, batch, start + b * batch) == 0)
+            ns[b] = collect(thr, 0, seq[b], CAP);
+    }
+    for (int b = 0; b < 2; b++)              // both queued, then collected
+        if (launch(thr, b, batch, start + b * batch) != 0) bad++;
+    for (int b = 0; b < 2; b++)
+        np[b] = collect(thr, b, pip[b], CAP);
+    for (int b = 0; b < 2; b++) {
+        if (ns[b] < 0 || np[b] < 0 || np[b] != ns[b]) { bad++; continue; }
+        for (int k = 0; k < np[b]; k++) {
+            if (pip[b][k] - (start + b * batch) >= batch) { bad++; continue; }
+            if (!chk(pip[b][k], ctx)) bad++;
+        }
+        // a full result list may hold any 8 of the hits
+        if (!bad && ns[b] < CAP) {
+            sort_u32(seq[b], ns[b]); sort_u32(pip[b], np[b]);
+            if (memcmp(seq[b], pip[b], ns[b] * sizeof(uint32_t))) bad++;
+        }
+    }
+    const int ok = !bad && ns[0] + ns[1] > 0;
+    fprintf(stdout, "  %-13s 2 queued batches: %d + %d hits (one at a time %d + %d)  %s\n",
+            name, np[0], np[1], ns[0], ns[1], ok ? "OK" : "FAIL");
+    return !ok;
+}
+
 // Device checks for GPU slot thr (CUDA device dev). Returns failures.
 int dgb_ccminer_algos_selftest_device(int thr, int dev)
 {

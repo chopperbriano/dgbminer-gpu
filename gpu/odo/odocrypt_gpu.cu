@@ -527,10 +527,13 @@ extern "C" __global__ void odo_gpu_hash_one_k_mh(uint32_t nonce, const uint4 *__
 #define NOMINMAX
 #include <windows.h>
 
-static uint32_t *g_d_res[MAX_GPUS]   = { NULL };
-static uint4    *g_d_sbox[MAX_GPUS]  = { NULL };
-static uint32_t *g_h_res[MAX_GPUS]   = { NULL };   // pinned
-static int       g_init[MAX_GPUS]    = { 0 };
+// Two result slots, so batch k+1 runs while the host reads batch k.
+#define ODO_RES_WORDS (1 + ODO_MAX_RESULTS)
+static uint32_t   *g_d_res[MAX_GPUS]   = { NULL };   // [2][ODO_RES_WORDS]
+static uint4      *g_d_sbox[MAX_GPUS]  = { NULL };
+static uint32_t   *g_h_res[MAX_GPUS]   = { NULL };   // pinned, [2][ODO_RES_WORDS]
+static cudaEvent_t g_ev[MAX_GPUS][2];
+static int         g_init[MAX_GPUS]    = { 0 };
 
 static int odo_check(const char *what)
 {
@@ -831,10 +834,16 @@ extern "C" int dgb_odo_gpu_init(int thr_id, int device_id)
     cudaFuncSetAttribute(odo_gpu_hash_80, cudaFuncAttributePreferredSharedMemoryCarveout,
                          cudaSharedmemCarveoutMaxShared);
     cudaGetLastError();  // carveout is a hint; ignore failure on old arches
-    if (cudaMalloc(&g_d_res[thr_id], (1 + ODO_MAX_RESULTS) * sizeof(uint32_t)) != cudaSuccess ||
+    if (cudaMalloc(&g_d_res[thr_id], 2 * ODO_RES_WORDS * sizeof(uint32_t)) != cudaSuccess ||
         cudaMalloc(&g_d_sbox[thr_id], ODO_SBOX_BYTES) != cudaSuccess ||
-        cudaMallocHost(&g_h_res[thr_id], (1 + ODO_MAX_RESULTS) * sizeof(uint32_t)) != cudaSuccess)
+        cudaMallocHost(&g_h_res[thr_id], 2 * ODO_RES_WORDS * sizeof(uint32_t)) != cudaSuccess)
         return odo_check("alloc");
+    // Blocking sync: the next batch is already queued while the host waits,
+    // so there is no need to spin a CPU core on it.
+    for (int s = 0; s < 2; s++)
+        if (cudaEventCreateWithFlags(&g_ev[thr_id][s], cudaEventDisableTiming | cudaEventBlockingSync)
+                != cudaSuccess)
+            return odo_check("event");
     OdoGpu &g = g_odo[thr_id];
     memset(&g, 0, sizeof(g));
     g.active = -1;
@@ -859,6 +868,8 @@ extern "C" void dgb_odo_gpu_free(int thr_id)
     cudaFree(g_d_res[thr_id]);      g_d_res[thr_id] = NULL;
     cudaFree(g_d_sbox[thr_id]);     g_d_sbox[thr_id] = NULL;
     cudaFreeHost(g_h_res[thr_id]);  g_h_res[thr_id] = NULL;
+    for (int s = 0; s < 2; s++)
+        if (g_ev[thr_id][s]) { cudaEventDestroy(g_ev[thr_id][s]); g_ev[thr_id][s] = NULL; }
     g_init[thr_id] = 0;
 }
 
@@ -936,31 +947,50 @@ extern "C" void dgb_odo_gpu_set_target(int thr_id, const uint32_t target[8])
         cu.MemcpyHtoD(sp->c_target, target, 32);
 }
 
-extern "C" int dgb_odo_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
-                                uint32_t *nonces, int max_nonces)
+// Queue one batch into result slot (0 or 1) and return without waiting.
+// Returns 0, or -1 on a CUDA error.
+extern "C" int dgb_odo_gpu_launch(int thr_id, int slot, uint32_t throughput, uint32_t startNonce)
 {
-    cudaMemsetAsync(g_d_res[thr_id], 0, sizeof(uint32_t));
+    slot &= 1;
+    uint32_t *d_res = g_d_res[thr_id] + slot * ODO_RES_WORDS;
+    cudaMemsetAsync(d_res, 0, sizeof(uint32_t));
     const unsigned grid = (throughput + ODO_TPB - 1) / ODO_TPB;
     if (dgb_odo_gpu_specialized(thr_id)) {
-        void *args[] = { &throughput, &startNonce, &g_d_sbox[thr_id], &g_d_res[thr_id] };
+        void *args[] = { &throughput, &startNonce, &g_d_sbox[thr_id], &d_res };
         if (cu.LaunchKernel(odo_active_spec(thr_id)->scan[odo_spec_fn(thr_id)], grid, 1, 1,
                             ODO_TPB, 1, 1, 0, 0, args, NULL) != CUDA_SUCCESS) {
             fprintf(stderr, "[odo-gpu] specialised kernel launch failed\n");
             return -1;
         }
     } else {
-        odo_gpu_hash_80<<<grid, ODO_TPB>>>(throughput, startNonce, g_d_sbox[thr_id], g_d_res[thr_id]);
+        odo_gpu_hash_80<<<grid, ODO_TPB>>>(throughput, startNonce, g_d_sbox[thr_id], d_res);
         if (odo_check("hash_80 launch")) return -1;
     }
-    if (cudaMemcpy(g_h_res[thr_id], g_d_res[thr_id], (1 + ODO_MAX_RESULTS) * sizeof(uint32_t),
-                   cudaMemcpyDeviceToHost) != cudaSuccess)
-        return odo_check("hash_80 result copy");
+    cudaMemcpyAsync(g_h_res[thr_id] + slot * ODO_RES_WORDS, d_res, ODO_RES_WORDS * sizeof(uint32_t),
+                    cudaMemcpyDeviceToHost, 0);
+    cudaEventRecord(g_ev[thr_id][slot], 0);
+    return odo_check("hash_80 queue");
+}
 
-    int count = (int)g_h_res[thr_id][0];
+// Wait for the batch in slot and return its winning nonces (up to
+// max_nonces), or -1 on a CUDA error.
+extern "C" int dgb_odo_gpu_collect(int thr_id, int slot, uint32_t *nonces, int max_nonces)
+{
+    slot &= 1;
+    if (cudaEventSynchronize(g_ev[thr_id][slot]) != cudaSuccess) return odo_check("hash_80 wait");
+    const uint32_t *res = g_h_res[thr_id] + slot * ODO_RES_WORDS;
+    int count = (int)res[0];
     if (count > ODO_MAX_RESULTS) count = ODO_MAX_RESULTS;
     if (count > max_nonces) count = max_nonces;
-    for (int i = 0; i < count; i++) nonces[i] = g_h_res[thr_id][1 + i];
+    for (int i = 0; i < count; i++) nonces[i] = res[1 + i];
     return count;
+}
+
+extern "C" int dgb_odo_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
+                                uint32_t *nonces, int max_nonces)
+{
+    if (dgb_odo_gpu_launch(thr_id, 0, throughput, startNonce) < 0) return -1;
+    return dgb_odo_gpu_collect(thr_id, 0, nonces, max_nonces);
 }
 
 // Hash one nonce on the GPU with the kernel that is mining (specialised if

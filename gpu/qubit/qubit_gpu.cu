@@ -40,12 +40,12 @@ void x11_echo512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t startNounce,
 void qf_qubit_luffa512_cpu_setBlock_80(void *pdata);
 void qf_qubit_luffa512_cpu_hash_80(int thr_id, uint32_t threads, uint32_t startNounce,
                                    uint32_t *d_outputHash);
-void qf_x11_cubehash_shavite512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t *d_hash, int aes);
+void qf_x11_cubehash_shavite512_cpu_hash_64(int thr_id, uint32_t threads, uint32_t *d_hash, int aes, int occ6);
 void qf_x11_simd_echo_512_cpu_init(int thr_id, uint32_t threads);
 void qf_x11_simd_echo_512_cpu_free(int thr_id);
 void qf_x11_simd_echo512_cpu_hash_64_final(int thr_id, uint32_t threads, uint32_t *d_hash,
                                            uint32_t *d_resNonce, const uint64_t target, int aes,
-                                           int fused, cudaEvent_t ev_mid);
+                                           int fused, int occ6, cudaEvent_t ev_mid);
 
 // cuda_check_cpu_* come from cuda_helper.h.
 
@@ -87,10 +87,14 @@ static int qubit_want_legacy(void)
 // Kernel variants: the AES table layout for shavite and echo
 // (gpu/qubit/fast/qf_aes.cuh), and "+x" = simd's message expansion done
 // inside the simd+echo kernel (no 1 KB per hash round trip through DRAM).
+// "sp16+x6" is sp16+x with cubehash+shavite and simd+echo compiled for 6
+// resident blocks per SM instead of 5 (80 registers instead of 96; 6 x 16 KB
+// of tables still fit in shared memory on Ampere/Ada): 20% more warps to
+// hide the table lookups.
 // Which is fastest depends on the GPU, so the miner times them per card.
-// Variant v uses layout v % 3 and is fused when v >= 3.
+// Variant v < 6 uses layout v % 3 and is fused when v >= 3.
 static const char *const g_aes_names[DGB_QUBIT_AES_COUNT] = {
-    "4t", "sp32", "sp16", "4t+x", "sp32+x", "sp16+x" };
+    "4t", "sp32", "sp16", "4t+x", "sp32+x", "sp16+x", "sp16+x6" };
 
 extern "C" int dgb_qubit_gpu_aes_count(int thr_id)
 {
@@ -229,7 +233,8 @@ extern "C" void dgb_qubit_gpu_launch(int thr_id, int slot, uint32_t throughput,
     // past the requested range are dropped, so this GPU never submits a
     // nonce from a neighbouring GPU's slice.
     const uint32_t launch = (throughput + 255u) & ~255u;
-    const int layout = g_aes[thr_id] % 3, fused = g_aes[thr_id] >= 3;
+    const int v = g_aes[thr_id];
+    const int layout = v == 6 ? 2 : v % 3, fused = v >= 3, occ6 = v == 6;
     const int prof = g_prof[thr_id] == 1;
     cudaEvent_t *pe = g_pev[thr_id];
     cudaMemsetAsync(d_res, 0xff, 2 * sizeof(uint32_t));
@@ -238,11 +243,11 @@ extern "C" void dgb_qubit_gpu_launch(int thr_id, int slot, uint32_t throughput,
     qf_qubit_luffa512_cpu_hash_80(thr_id, launch, startNonce, g_d_hash[thr_id]);
     if (prof) cudaEventRecord(pe[1], 0);
     st_kernel("qubit kernel 1/3 (luffa) running");
-    qf_x11_cubehash_shavite512_cpu_hash_64(thr_id, launch, g_d_hash[thr_id], layout);
+    qf_x11_cubehash_shavite512_cpu_hash_64(thr_id, launch, g_d_hash[thr_id], layout, occ6);
     if (prof) cudaEventRecord(pe[2], 0);
     st_kernel("qubit kernel 2/3 (cubehash+shavite) running");
     qf_x11_simd_echo512_cpu_hash_64_final(thr_id, launch, g_d_hash[thr_id],
-                                          d_res, g_target64[thr_id], layout, fused,
+                                          d_res, g_target64[thr_id], layout, fused, occ6,
                                           prof ? pe[3] : NULL);
     if (prof) { cudaEventRecord(pe[4], 0); g_prof[thr_id] = 2; g_prof_n[thr_id] = launch; }
     st_kernel("qubit kernel 3/3 (simd+echo) running");
