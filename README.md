@@ -119,16 +119,17 @@ commit; `+` means uncommitted changes), so logs and reports from several
 rigs can be matched to the exact build.
 
 **Default pool:** with no POOL, the miner (and the GUI's pool field) uses
-[DigiHash](https://digihash.digibyte.io/getting_started), on the port with the
-lowest starting difficulty, the one meant for a single rig:
+[DigiHash](https://digihash.digibyte.io/getting_started). DigiHash has three
+ports per algorithm with different starting difficulty; the miner uses the one
+that suits a GPU rig:
 
 | Algo | Pool | Starting difficulty | DigiHash pool fee |
 |---|---|---:|---:|
 | sha256d | `digihash.digibyte.io:3008` | 25000 | 10% |
 | scrypt | `digihash.digibyte.io:3009` | 8192 | 10% |
-| skein | `digihash.digibyte.io:3011` | 0.001 | 10% |
-| qubit | `digihash.digibyte.io:3012` | 0.01 | 10% |
-| odo | `digihash.digibyte.io:3013` | 0.01 | 9.5% |
+| skein | `digihash.digibyte.io:3259` | 10 | 10% |
+| qubit | `digihash.digibyte.io:3036` | 1 | 10% |
+| odo | `digihash.digibyte.io:3037` | 1 | 9.5% |
 
 These fees are DigiHash's pool fees, taken by the pool from its payouts.
 DGBMiner GPU itself takes no fee, on DigiHash or any other pool. The pool then
@@ -136,7 +137,11 @@ adjusts the difficulty. Payouts are automatic from 25 DGB; see
 your stats at `digihash.digibyte.io/workers/YOUR-ADDRESS`. On sha256d a GPU is
 slow against a pool sized for ASICs: at difficulty 25000 an RTX 4090 (about
 9 GH/s) finds a share about every 3 hours. Mine odo, qubit or skein on GPUs.
-Ports and fees were taken from DigiHash's page on 2026-12-16; if they change,
+Not the lowest ports (skein 3011, qubit 3012, odo 3013, from 0.001 or 0.01):
+a modern GPU sends the pool hundreds of shares a second there, and the pool
+stops answering before it raises the difficulty. The miner warns when it sends
+more than 120 shares a minute. Ports, difficulties and fees were taken from
+DigiHash's page and its published pool config on 2026-12-16; if they change,
 give the pool on the command line.
 
 **Backup pools:** list more pools after the first, separated by commas, or

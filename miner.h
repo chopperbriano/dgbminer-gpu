@@ -675,8 +675,8 @@ Usage: dgbminer-gpu ALGO ADDRESS [POOL] [OPTIONS]\n\
             (most pools accept ADDRESS.workername)\n\
   POOL:     host:port, stratum+tcp://host:port or stratum+ssl://host:port\n\
             (solo mining against a local node is not supported)\n\
-            default: DigiHash, digihash.digibyte.io, lowest-difficulty port:\n\
-            sha256d 3008, scrypt 3009, skein 3011, qubit 3012, odo 3013\n\
+            default: DigiHash, digihash.digibyte.io, ports\n\
+            sha256d 3008, scrypt 3009, skein 3259, qubit 3036, odo 3037\n\
 \n\
 All options:\n\
  Pool\n\

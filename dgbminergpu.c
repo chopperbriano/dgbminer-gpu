@@ -645,6 +645,9 @@ void report_summary_log( BOOL  force )
 
    applog2( LOG_INFO, "%-16s %12d   %12d", "Submitted",
                submits, submitted_share_count );
+   if ( submit_rate > 120. )
+      applog( LOG_WARNING, "%.0f shares a minute: the pool's difficulty is far too low for this rig and the pool may stop answering. Use a pool port with a higher starting difficulty.",
+              submit_rate );
    applog2( LOG_INFO, "%-16s %12d   %12d   %5.1f%%", "Accepted",
                       accepts, accepted_share_count,
                       100. * safe_div( (double)accepted_share_count,
@@ -3359,6 +3362,11 @@ uint32_t gpu_batch_current( int thr_id )
 // https://digihash.digibyte.io/getting_started (checked 2026-12-16).
 #define DEFAULT_POOL_HOST "digihash.digibyte.io"
 
+// DigiHash has three ports per algorithm with different starting
+// difficulty. skein/qubit/odo use the middle or high one: the lowest
+// (3011/3012/3013, from 0.001/0.01) floods the pool with hundreds of shares
+// a second from a modern GPU, and the pool stops answering before its
+// vardiff catches up. These start at 10/1/1 and adjust from there.
 static const char *default_pool_url( int algo, const char **fee )
 {
    *fee = "10%";
@@ -3366,10 +3374,10 @@ static const char *default_pool_url( int algo, const char **fee )
    {
       case ALGO_SHA256D: return "stratum+tcp://" DEFAULT_POOL_HOST ":3008";
       case ALGO_SCRYPT:  return "stratum+tcp://" DEFAULT_POOL_HOST ":3009";
-      case ALGO_SKEIN:   return "stratum+tcp://" DEFAULT_POOL_HOST ":3011";
-      case ALGO_QUBIT:   return "stratum+tcp://" DEFAULT_POOL_HOST ":3012";
+      case ALGO_SKEIN:   return "stratum+tcp://" DEFAULT_POOL_HOST ":3259";
+      case ALGO_QUBIT:   return "stratum+tcp://" DEFAULT_POOL_HOST ":3036";
       case ALGO_ODO:     *fee = "9.5%";
-                         return "stratum+tcp://" DEFAULT_POOL_HOST ":3013";
+                         return "stratum+tcp://" DEFAULT_POOL_HOST ":3037";
       default:           return NULL;
    }
 }

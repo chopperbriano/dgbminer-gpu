@@ -25,9 +25,9 @@ const MINER_EXE: &str = "dgbminer-gpu.exe";
 // Default pool per algo: DigiHash (digihash.digibyte.io), the lowest
 // starting-difficulty port, as in the miner. Fee 10%, odo 9.5%.
 const DEFAULT_POOLS: [(&str, &str); 5] = [
-    ("odo", "digihash.digibyte.io:3013"),
-    ("qubit", "digihash.digibyte.io:3012"),
-    ("skein", "digihash.digibyte.io:3011"),
+    ("odo", "digihash.digibyte.io:3037"),
+    ("qubit", "digihash.digibyte.io:3036"),
+    ("skein", "digihash.digibyte.io:3259"),
     ("scrypt", "digihash.digibyte.io:3009"),
     ("sha256d", "digihash.digibyte.io:3008"),
 ];

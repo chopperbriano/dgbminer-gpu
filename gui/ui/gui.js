@@ -211,11 +211,14 @@ function poolFor(algo, cur) {
   return list.map(p => { const m = p.match(DH); return m ? (m[1] || "") + def : p; })
              .filter((p, i, a) => a.indexOf(p) === i).join(",");
 }
+// Every DigiHash port, by algorithm (the default is one of them).
+const DH_PORTS = { sha256d: [3008, 3032, 3256], scrypt: [3009, 3033, 3257],
+                   skein: [3011, 3035, 3259], qubit: [3012, 3036, 3260], odo: [3013, 3037, 3261] };
 function algoForPool(pool) {
   const first = (pool || "").split(",")[0].trim();
   if (!DH.test(first)) return null;
-  const hostPort = first.replace(/^stratum\+[a-z]+:\/\//i, "").toLowerCase();
-  const hit = Object.entries(defaults()).find(([, p]) => p === hostPort);
+  const port = Number((first.replace(/^stratum\+[a-z]+:\/\//i, "").split(/[:/]/)[1]) || 0);
+  const hit = Object.entries(DH_PORTS).find(([, ports]) => ports.includes(port));
   return hit ? hit[0] : null;
 }
 function onAlgoChange() { form.pools.value = poolFor(form.algo.value, form.pools.value); }
