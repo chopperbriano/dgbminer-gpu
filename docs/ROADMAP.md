@@ -105,8 +105,10 @@ runs.
       stratum thread applies it within about a second, also while it is
       stuck retrying a dead pool. Tested against two mock pools: 0 invalid
       shares, split header/body packets handled.
-- [ ] Algo or GPU changes: the GUI restarts the sidecar (re-initing every
-      gate in place isn't worth the risk).
+- [x] Algo or GPU changes: the GUI restarts the sidecar (re-initing every
+      gate in place isn't worth the risk). Saving settings while the miner
+      runs restarts it when anything it was started with changed; the
+      app's own options (autostart, restart) leave it running.
 - [ ] `config.json` reloads when the file changes (low value now that the
       API can switch pools).
 - [x] Dashboard at `/` on the API port (web/dashboard.html, embedded at

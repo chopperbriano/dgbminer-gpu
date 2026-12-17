@@ -239,8 +239,10 @@ function readForm() {
 function formMsg(text, ok) { $g.formMsg.textContent = text; $g.formMsg.className = ok ? "ok" : "err"; }
 function live(st) { return st === "running" || st === "waiting"; }
 
+// save_settings restarts a running miner itself when a setting it was
+// started with changed (algorithm, GPUs, pool, ...).
 async function restartWith(settings) {
-  await invoke("save_settings", { settings });
+  if (await invoke("save_settings", { settings }) === "restarted") return;
   if (live(state.status.state)) await invoke("stop");
   await invoke("start");
 }
@@ -252,8 +254,8 @@ async function save(andRun) {
       formMsg("Saved. Miner started.", true);
       show("dash");
     } else {
-      await invoke("save_settings", { settings: readForm() });
-      formMsg(state && live(state.status.state) ? "Saved. Restart the miner to use it." : "Saved.", true);
+      const r = await invoke("save_settings", { settings: readForm() });
+      formMsg(r === "restarted" ? "Saved. Miner restarted with the new settings." : "Saved.", true);
     }
   } catch (e) { formMsg(String(e), false); }
   poll();

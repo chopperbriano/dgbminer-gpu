@@ -221,6 +221,9 @@ ships with Windows 10/11) that runs the miner for you:
   algorithm moves a DigiHash pool to that algorithm's port, and typing a
   DigiHash port picks its algorithm. Any other pool is kept exactly as
   typed. The app applies the same rule when it saves.
+- Saving while the miner runs restarts it if a setting it uses changed
+  (algorithm, wallet, pool, GPUs, intensity, ...): the miner reads them only
+  when it starts. Changing only the app's own options leaves it running.
 - Pause/resume and pool switching are already unlocked (the app makes up an
   API token for each session). "Pool stats for this wallet" opens DigiHash's
   page in your browser.

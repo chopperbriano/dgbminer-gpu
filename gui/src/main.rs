@@ -70,7 +70,7 @@ const BACKOFF_MIN: u64 = 5;
 const BACKOFF_MAX: u64 = 60;
 const STABLE_RUN: Duration = Duration::from_secs(120);
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
     algo: String,
@@ -502,17 +502,52 @@ fn get_state(app: State<'_, Arc<App>>) -> Result<StateOut, String> {
     })
 }
 
+// The settings the miner is started with (all but the app's own options).
+fn same_run(a: &Settings, b: &Settings) -> bool {
+    let mut b = b.clone();
+    b.autostart = a.autostart;
+    b.restart = a.restart;
+    *a == b
+}
+
+// Saves the settings. If the miner is running (or waiting to restart) and a
+// setting it was started with changed (algorithm, GPUs, pool, ...), it is
+// restarted with the new ones: the miner reads them only at start. Returns
+// "restarted", or "saved" when the running miner was left alone.
 #[tauri::command(async)]
-fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Result<(), String> {
+fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Result<String, String> {
     let mut s = settings;
     for f in [&mut s.algo, &mut s.address, &mut s.pools, &mut s.devices, &mut s.intensity, &mut s.miner_path] {
         *f = f.trim().to_string();
     }
     s.pools = s.pools.split(',').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(",");
     fill_default_pool(&mut s);
-    store_settings(&app.settings_path, &s)?;
-    app.lock().settings = s;
-    Ok(())
+    let a = app.inner().clone();
+    let mut g = a.lock();
+    let restart = g.want && !same_run(&g.settings, &s);
+    if restart {
+        // check before stopping, so a bad form leaves the miner running
+        validate(&s)?;
+        find_miner(&s)?;
+    }
+    store_settings(&a.settings_path, &s)?;
+    g.settings = s;
+    if !restart {
+        return Ok("saved".into());
+    }
+    gui_log(&mut g, "settings changed: restarting the miner");
+    kill(&mut g);
+    g.backoff = 0;
+    g.restarts = 0;
+    g.last_exit = None;
+    match spawn(&a, &mut g) {
+        Ok(()) => Ok("restarted".into()),
+        Err(e) => {
+            g.error = Some(e.clone());
+            g.want = false;
+            Err(e)
+        }
+    }
 }
 
 #[tauri::command(async)]
