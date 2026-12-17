@@ -10,6 +10,7 @@
 
 #include <string.h>
 #include <stdint.h>
+#include <time.h>
 
 extern int gpu_device_for_thread(int thr_id);
 extern void odo_hash_80_cpu(uint32_t key, const uint32_t data_be[20],
@@ -21,7 +22,12 @@ static int          g_inited[ODO_MAX_THR];
 static int          g_key_valid[ODO_MAX_THR];
 static uint32_t     g_cur_key[ODO_MAX_THR];
 static int          g_selfcheck_done[ODO_MAX_THR];
-static DgbOdoTables g_tables[ODO_MAX_THR];
+static int          g_key_held[ODO_MAX_THR];    // key was prepared ahead (or held from before)
+static int          g_kind_picked[ODO_MAX_THR]; // kernels timed once since init
+
+// Build the next epoch's kernels this long before it starts, on a background
+// thread, so the key change costs no JIT or kernel race.
+#define ODO_PREPARE_LEAD (60u * 60u)
 
 // Largest adaptive batch; no odo buffer scales with the batch size.
 #define ODO_AUTO_MAX (1u << 25)
@@ -135,6 +141,16 @@ static void odo_forget(int thr_id)
     dgb_odo_gpu_free(thr_id);
     g_inited[thr_id] = 0;
     g_key_valid[thr_id] = 0;
+    g_kind_picked[thr_id] = 0;
+}
+
+// "2026-12-12" for an odo key (a unix time).
+static void odo_key_date(uint32_t key, char out[16])
+{
+    const time_t t = (time_t)key;
+    struct tm tm;
+    if (gmtime_s(&tm, &t) == 0) strftime(out, 16, "%Y-%m-%d", &tm);
+    else snprintf(out, 16, "%08x", key);
 }
 
 // Pause: give the GPU's memory back (gate->gpu_release).
@@ -171,14 +187,15 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
 
     const uint32_t key = dgb_odo_key(endiandata[17]);
     if (!g_key_valid[thr_id] || g_cur_key[thr_id] != key) {
-        dgb_odo_build_tables(&g_tables[thr_id], key);
-        if (dgb_odo_gpu_set_tables(thr_id, &g_tables[thr_id]) != 0) {
+        const int held = dgb_odo_gpu_set_key(thr_id, key);
+        if (held < 0) {
             odo_forget(thr_id);
             gpu_worker_failed(thr_id, "odo table upload failed");
             return 0;
         }
         g_cur_key[thr_id] = key;
         g_key_valid[thr_id] = 1;
+        g_key_held[thr_id] = held;
         g_selfcheck_done[thr_id] = 0;
     }
 
@@ -206,9 +223,35 @@ int scanhash_odo_gpu(struct work *work, uint32_t max_nonce,
             applog(LOG_WARNING, "GPU #%d: odo GPU/CPU hash MISMATCH (key %08x)",
                    thr_id, key);
         else {
-            applog(LOG_INFO, "GPU #%d: odo key %08x, GPU matches CPU (%s kernel)",
-                   thr_id, key, dgb_odo_gpu_specialized(thr_id) ? "epoch" : "generic");
-            odo_pick_kernel(thr_id, first_nonce, cpu_h);
+            char from[16], next[16];
+            odo_key_date(key, from);
+            odo_key_date(key + dgb_odo_interval(), next);
+            applog(LOG_INFO, "GPU #%d: odo epoch %s (key %08x, next %s UTC)%s, GPU matches CPU",
+                   thr_id, from, key, next, g_key_held[thr_id] ? ", kernels were ready" : "");
+            // Time the kernels once; a prepared epoch keeps the choice (it
+            // depends on the GPU and driver, not on the key).
+            if (!g_key_held[thr_id] || !g_kind_picked[thr_id]) {
+                odo_pick_kernel(thr_id, first_nonce, cpu_h);
+                g_kind_picked[thr_id] = 1;
+            }
+            else
+                applog(LOG_INFO, "GPU #%d: odo kernel %s (kept)", thr_id,
+                       odo_kind_name[dgb_odo_gpu_kind(thr_id)]);
+        }
+    }
+
+    // Close to the next key change (by the job's time or this PC's clock,
+    // whichever is later): build that epoch now, in the background.
+    {
+        const uint32_t next = key + dgb_odo_interval();
+        uint32_t now = endiandata[17];
+        const uint32_t wall = (uint32_t)time(NULL);
+        if (wall > now) now = wall;
+        if (next > key && now + ODO_PREPARE_LEAD >= next &&
+            dgb_odo_gpu_prepare_key(thr_id, next) == 1) {
+            char d[16];
+            odo_key_date(next, d);
+            applog(LOG_INFO, "GPU #%d: odo epoch %s: building its kernels ahead", thr_id, d);
         }
     }
 

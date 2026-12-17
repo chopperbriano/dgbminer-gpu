@@ -13,9 +13,14 @@ extern "C" {
 // mainnet, 1 day on testnet/signet.
 extern "C" int opt_testnet;
 
+extern "C" uint32_t dgb_odo_interval(void)
+{
+  return opt_testnet ? 1u*24*60*60 : 10u*24*60*60;
+}
+
 extern "C" uint32_t dgb_odo_key(uint32_t nTime)
 {
-  const uint32_t interval = opt_testnet ? 1u*24*60*60 : 10u*24*60*60;
+  const uint32_t interval = dgb_odo_interval();
   return nTime - nTime % interval;
 }
 

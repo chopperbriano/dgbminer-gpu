@@ -36,6 +36,8 @@ void dgb_odo_build_tables(DgbOdoTables *out, uint32_t key);
 // OdoCrypt key for a block ntime: ntime floored to the shapechange
 // interval (10 days on mainnet, 1 day with --testnet). Defined in odo.cpp.
 uint32_t dgb_odo_key(uint32_t ntime);
+// Seconds between key changes (10 days, or 1 day with --testnet).
+uint32_t dgb_odo_interval(void);
 
 // All header words below are the canonical serialized header read as LE
 // uint32 words, i.e. swab32() of each pdata word. Word 19 holds
@@ -43,8 +45,16 @@ uint32_t dgb_odo_key(uint32_t ntime);
 
 int  dgb_odo_gpu_init(int thr_id, int device_id);
 void dgb_odo_gpu_free(int thr_id);
-// Upload tables for a new key. Returns 0 on success.
-int  dgb_odo_gpu_set_tables(int thr_id, const DgbOdoTables *t);
+// Each GPU holds two epochs: the one mining and the one before or after it.
+// Mine with key: switch to it if held (a background build of it is waited
+// for), else build its tables and per-epoch kernels now. Returns 1 if it was
+// held (the kernel choice carries over), 0 if built now (plain per-epoch
+// kernel until the caller picks one), -1 on a CUDA error.
+int  dgb_odo_gpu_set_key(int thr_id, uint32_t key);
+// Build key in the slot that is not mining, on a background thread, so the
+// switch to it costs no JIT. Returns 1 if a build started, 0 if key is
+// already held or building, -1 if the GPU is not set up.
+int  dgb_odo_gpu_prepare_key(int thr_id, uint32_t key);
 void dgb_odo_gpu_set_header(int thr_id, const uint32_t header[20]);
 void dgb_odo_gpu_set_target(int thr_id, const uint32_t target[8]);
 // Non-zero while the per-epoch specialised kernel is in use on this worker.
@@ -59,6 +69,8 @@ int  dgb_odo_gpu_spec_loaded(int thr_id);
 #define DGB_ODO_GENERIC  0
 #define DGB_ODO_EPOCH    1
 #define DGB_ODO_EPOCH_MH 2
+// The kernel mining now (DGB_ODO_*).
+int  dgb_odo_gpu_kind(int thr_id);
 // Choose which loaded kernel mines (DGB_ODO_*).
 void dgb_odo_gpu_spec_enable(int thr_id, int kind);
 // Non-zero if that kernel can run on this worker now.

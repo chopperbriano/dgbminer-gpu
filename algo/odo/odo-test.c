@@ -17,6 +17,7 @@
 
 extern void odo_hash_80_cpu(uint32_t key, const uint32_t data_be[20],
                             uint32_t out[8]);
+extern double gpu_now_ms(void);
 extern void odo_snapshot_cpu_tables(uint32_t key, struct DgbOdoTables *out);
 extern int opt_testnet;
 
@@ -138,8 +139,11 @@ int dgb_odo_selftest_device(int thr, int dev)
     const uint32_t key = 1765584000u;
     uint32_t hdr[20];
     for (int i = 0; i < 20; i++) hdr[i] = rng();
-    dgb_odo_build_tables(&tables_a, key);
-    dgb_odo_gpu_set_tables(thr, &tables_a);
+    if (dgb_odo_gpu_set_key(thr, key) < 0) {
+        fprintf(stdout, "  odo:     table upload FAIL\n");
+        dgb_odo_gpu_free(thr);
+        return 1;
+    }
     dgb_odo_gpu_set_header(thr, hdr);
 
     // Easy target: about 1 hit per 4096 nonces.
@@ -217,6 +221,42 @@ int dgb_odo_selftest_device(int thr, int dev)
                 dev_ok ? "OK" : "FAIL", nf, good, pmatch, ncpu,
                 dev_ok && scan_ok && pool_ok ? "OK" : "FAIL");
         failures += !(dev_ok && scan_ok && pool_ok);
+    }
+
+    // The next epoch, built on a background thread while this one is
+    // loaded, then a switch to it and back, as at a key change where pool
+    // jobs flip between the two keys. Both must hash like the CPU without
+    // another build (set_key returns 1: held).
+    {
+        dgb_odo_gpu_spec_enable(thr, DGB_ODO_EPOCH);
+        const uint32_t key2 = key + dgb_odo_interval();
+        const double t0 = gpu_now_ms();
+        const int started = dgb_odo_gpu_prepare_key(thr, key2);
+        const double t_prep = gpu_now_ms() - t0;
+        const int held2 = dgb_odo_gpu_set_key(thr, key2);
+        const int spec2 = dgb_odo_gpu_specialized(thr);
+        dgb_odo_gpu_set_header(thr, hdr);
+        const int held1 = dgb_odo_gpu_set_key(thr, key);
+        dgb_odo_gpu_set_header(thr, hdr);
+        int ok = started == 1 && held2 == 1 && held1 == 1;
+        // check both keys, ending on key2
+        const uint32_t keys[3] = { key, key2, 0 };
+        for (int i = 0; i < 2; i++) {
+            if (i == 1) { ok &= dgb_odo_gpu_set_key(thr, key2) == 1; dgb_odo_gpu_set_header(thr, hdr); }
+            uint32_t h[20], cpu_h[8], gpu_h[8];
+            memcpy(h, hdr, sizeof(h));
+            h[19] = odo_t_swab(12345u);
+            odo_hash_80_cpu(keys[i], h, cpu_h);
+            if (dgb_odo_gpu_hash_one(thr, 12345u, gpu_h) != 0 || memcmp(cpu_h, gpu_h, 32) != 0) {
+                ok = 0;
+                print_hash("cpu:", cpu_h);
+                print_hash("gpu:", gpu_h);
+            }
+        }
+        fprintf(stdout, "  odo/next epoch: built in the background (%s kernel, start took %.1f ms), "
+                "switch there and back without a rebuild, hashes match CPU  %s\n",
+                spec2 ? "epoch" : "generic", t_prep, ok ? "OK" : "FAIL");
+        failures += !ok;
     }
     dgb_odo_gpu_free(thr);
     return failures;

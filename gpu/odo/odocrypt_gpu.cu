@@ -546,7 +546,8 @@ static int odo_check(const char *what)
 // odo_ptx_template is the ODO_TEMPLATE build of this file as PTX, embedded by
 // CMake. For a new key we write the epoch's rotations and masks over the
 // placeholder immediates and let the driver JIT it (about a second, once per
-// 10-day epoch; the driver also caches the result on disk). Any failure, or
+// 10-day epoch, on a background thread an hour before the epoch starts; the
+// driver also caches the result on disk). Any failure, or
 // a GPU/CPU mismatch in the caller's self-check, falls back to the generic
 // kernel. DGB_ODO_GENERIC=1 forces the generic kernel (for A/B runs).
 // ---------------------------------------------------------------------------
@@ -591,9 +592,28 @@ struct OdoSpec {
     CUfunction  scan[2], one[2];   // [0] plain, [1] multiply-pipe S-box (may be NULL)
     CUdeviceptr c_odo, c_header, c_target;
     int         ok;
-    int         kind;   // mining kernel: DGB_ODO_GENERIC, _EPOCH or _EPOCH_MH
 };
-static OdoSpec g_spec[MAX_GPUS];
+
+// Each GPU holds two epochs: the one mining and the one before or after it.
+// The next epoch is built ahead of time on a background thread
+// (dgb_odo_gpu_prepare_key), so the key change at the 10-day boundary, and
+// pool jobs that flip between the old and the new key around it, switch
+// slots without a JIT or a new kernel race.
+struct OdoSlot {
+    DgbOdoTables t;          // host copy; uploaded to the generic kernel on switch
+    uint32_t     key;
+    int          has_key;    // t holds key's tables (spec may still be building)
+    OdoSpec      spec;
+};
+struct OdoGpu {
+    OdoSlot slot[2];
+    int     active;          // slot mining, -1 before the first key
+    int     kind;            // DGB_ODO_*: kept across keys
+    int     device;
+    HANDLE  bg;              // background build of slot bg_slot, or NULL
+    int     bg_slot;
+};
+static OdoGpu g_odo[MAX_GPUS];
 
 static int odo_want_generic(void)
 {
@@ -661,15 +681,17 @@ static std::string odo_spec_ptx(const DgbOdoTables *t, int *written = NULL)
     return out;
 }
 
-static void odo_spec_unload(int thr_id)
+static void odo_spec_unload(OdoSpec &sp)
 {
-    if (g_spec[thr_id].mod) cu.ModuleUnload(g_spec[thr_id].mod);
-    memset(&g_spec[thr_id], 0, sizeof(g_spec[thr_id]));
+    if (sp.mod) cu.ModuleUnload(sp.mod);
+    memset(&sp, 0, sizeof(sp));
 }
 
-static int odo_spec_load(int thr_id, const DgbOdoTables *t)
+// JIT the per-epoch kernels for t into sp. Needs the GPU's context current
+// on the calling thread. Returns 0, or -1 (sp left empty: generic kernel).
+static int odo_spec_build(OdoSpec &sp, const DgbOdoTables *t)
 {
-    odo_spec_unload(thr_id);
+    odo_spec_unload(sp);
     if (odo_want_generic() || !odo_cu_load()) return -1;
 
     const std::string ptx = odo_spec_ptx(t);
@@ -684,7 +706,6 @@ static int odo_spec_load(int thr_id, const DgbOdoTables *t)
     void *val[] = { (void *)(uintptr_t)64,   // 4 blocks/SM; no spills at 64
                     (void *)(uintptr_t)4,
                     (void *)log, (void *)(uintptr_t)sizeof(log) };
-    OdoSpec &sp = g_spec[thr_id];
     CUresult r = cu.ModuleLoadDataEx(&sp.mod, ptx.c_str(), 4, opt, val);
     if (r != CUDA_SUCCESS) {
         fprintf(stderr, "[odo-gpu] specialised kernel JIT failed (%d) %s\n", (int)r, log);
@@ -700,7 +721,7 @@ static int odo_spec_load(int thr_id, const DgbOdoTables *t)
         sz != sizeof(DgbOdoTables) || szh != 80 || szt != 32 ||
         cu.MemcpyHtoD(sp.c_odo, t, sizeof(*t)) != CUDA_SUCCESS) {
         fprintf(stderr, "[odo-gpu] specialised kernel: module setup failed\n");
-        odo_spec_unload(thr_id);
+        odo_spec_unload(sp);
         return -1;
     }
     if (cu.ModuleGetFunction(&sp.scan[1], sp.mod, "odo_gpu_hash_80_mh") != CUDA_SUCCESS ||
@@ -711,8 +732,33 @@ static int odo_spec_load(int thr_id, const DgbOdoTables *t)
             cu.FuncSetAttribute(sp.scan[k], CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT,
                                CU_SHAREDMEM_CARVEOUT_MAX_SHARED);
     sp.ok = 1;
-    sp.kind = DGB_ODO_EPOCH;
     return 0;
+}
+
+static DWORD WINAPI odo_bg_main(LPVOID p)
+{
+    OdoGpu &g = g_odo[(int)(intptr_t)p];
+    OdoSlot &s = g.slot[g.bg_slot];
+    // cudaSetDevice makes the device's primary context (the one the miner
+    // thread uses) current here, so the module belongs to it.
+    if (cudaSetDevice(g.device) == cudaSuccess) odo_spec_build(s.spec, &s.t);
+    else cudaGetLastError();
+    return 0;
+}
+
+static void odo_bg_join(OdoGpu &g)
+{
+    if (!g.bg) return;
+    WaitForSingleObject(g.bg, INFINITE);
+    CloseHandle(g.bg);
+    g.bg = NULL;
+}
+
+static OdoSpec *odo_active_spec(int thr_id)
+{
+    if (thr_id < 0 || thr_id >= MAX_GPUS || g_odo[thr_id].active < 0) return NULL;
+    OdoSpec *sp = &g_odo[thr_id].slot[g_odo[thr_id].active].spec;
+    return sp->ok ? sp : NULL;
 }
 
 extern "C" int dgb_odo_spec_ptx_check(const DgbOdoTables *t, const char *dump_path)
@@ -727,29 +773,35 @@ extern "C" int dgb_odo_spec_ptx_check(const DgbOdoTables *t, const char *dump_pa
     return written;
 }
 
+// Loaded for this key (whether or not it is the one mining).
+extern "C" int dgb_odo_gpu_spec_loaded(int thr_id)
+{
+    return odo_active_spec(thr_id) != NULL;
+}
+
 extern "C" int dgb_odo_gpu_specialized(int thr_id)
 {
-    return thr_id >= 0 && thr_id < MAX_GPUS && g_spec[thr_id].ok &&
-           g_spec[thr_id].kind != DGB_ODO_GENERIC;
+    return odo_active_spec(thr_id) && g_odo[thr_id].kind != DGB_ODO_GENERIC;
 }
 
 extern "C" int dgb_odo_gpu_kind_available(int thr_id, int kind)
 {
     if (kind == DGB_ODO_GENERIC) return 1;
-    if (!dgb_odo_gpu_spec_loaded(thr_id)) return 0;
-    return kind == DGB_ODO_EPOCH || (kind == DGB_ODO_EPOCH_MH && g_spec[thr_id].scan[1]);
+    const OdoSpec *sp = odo_active_spec(thr_id);
+    if (!sp) return 0;
+    return kind == DGB_ODO_EPOCH || (kind == DGB_ODO_EPOCH_MH && sp->scan[1]);
+}
+
+extern "C" int dgb_odo_gpu_kind(int thr_id)
+{
+    if (!dgb_odo_gpu_specialized(thr_id)) return DGB_ODO_GENERIC;
+    return dgb_odo_gpu_kind_available(thr_id, g_odo[thr_id].kind) ? g_odo[thr_id].kind : DGB_ODO_EPOCH;
 }
 
 // Index into OdoSpec.scan/one for the mining kernel (only if specialised).
 static int odo_spec_fn(int thr_id)
 {
-    return g_spec[thr_id].kind == DGB_ODO_EPOCH_MH && g_spec[thr_id].scan[1] ? 1 : 0;
-}
-
-// Loaded for this key (whether or not it is the one mining).
-extern "C" int dgb_odo_gpu_spec_loaded(int thr_id)
-{
-    return thr_id >= 0 && thr_id < MAX_GPUS && g_spec[thr_id].ok;
+    return g_odo[thr_id].kind == DGB_ODO_EPOCH_MH && odo_active_spec(thr_id)->scan[1] ? 1 : 0;
 }
 
 // Choose the kernel that mines; all stay loaded, so the miner can time them
@@ -759,13 +811,14 @@ extern "C" void dgb_odo_gpu_spec_enable(int thr_id, int kind)
 {
     if (thr_id < 0 || thr_id >= MAX_GPUS) return;
     if (!dgb_odo_gpu_kind_available(thr_id, kind)) kind = DGB_ODO_EPOCH;
-    g_spec[thr_id].kind = kind;
+    g_odo[thr_id].kind = kind;
 }
 
-// Drop to the generic kernel (e.g. after a failed self-check).
+// Drop to the generic kernel for this key (e.g. after a failed self-check).
 extern "C" void dgb_odo_gpu_use_generic(int thr_id)
 {
-    if (thr_id >= 0 && thr_id < MAX_GPUS) odo_spec_unload(thr_id);
+    if (thr_id < 0 || thr_id >= MAX_GPUS || g_odo[thr_id].active < 0) return;
+    odo_spec_unload(g_odo[thr_id].slot[g_odo[thr_id].active].spec);
 }
 
 // ---------------------------------------------------------------------------
@@ -782,6 +835,12 @@ extern "C" int dgb_odo_gpu_init(int thr_id, int device_id)
         cudaMalloc(&g_d_sbox[thr_id], ODO_SBOX_BYTES) != cudaSuccess ||
         cudaMallocHost(&g_h_res[thr_id], (1 + ODO_MAX_RESULTS) * sizeof(uint32_t)) != cudaSuccess)
         return odo_check("alloc");
+    OdoGpu &g = g_odo[thr_id];
+    memset(&g, 0, sizeof(g));
+    g.active = -1;
+    g.kind   = DGB_ODO_EPOCH;
+    g.device = device_id;
+    odo_cu_load();   // here, not first on the background thread
     g_init[thr_id] = 1;
     return 0;
 }
@@ -789,36 +848,92 @@ extern "C" int dgb_odo_gpu_init(int thr_id, int device_id)
 extern "C" void dgb_odo_gpu_free(int thr_id)
 {
     if (thr_id < 0 || thr_id >= MAX_GPUS || !g_init[thr_id]) return;
+    OdoGpu &g = g_odo[thr_id];
+    odo_bg_join(g);
     cudaDeviceSynchronize();
-    odo_spec_unload(thr_id);
+    for (int s = 0; s < 2; s++) {
+        odo_spec_unload(g.slot[s].spec);
+        g.slot[s].has_key = 0;
+    }
+    g.active = -1;
     cudaFree(g_d_res[thr_id]);      g_d_res[thr_id] = NULL;
     cudaFree(g_d_sbox[thr_id]);     g_d_sbox[thr_id] = NULL;
     cudaFreeHost(g_h_res[thr_id]);  g_h_res[thr_id] = NULL;
     g_init[thr_id] = 0;
 }
 
-// Upload a new epoch's tables, then build the specialised kernel for it.
-extern "C" int dgb_odo_gpu_set_tables(int thr_id, const DgbOdoTables *t)
+static int odo_find_slot(const OdoGpu &g, uint32_t key)
 {
-    cudaMemcpyToSymbol(d_odo, t, sizeof(*t), 0, cudaMemcpyHostToDevice);
-    cudaMemcpy(g_d_sbox[thr_id], t, ODO_SBOX_BYTES, cudaMemcpyHostToDevice);
-    if (odo_check("set_tables")) return -1;
-    odo_spec_load(thr_id, t);   // failure just means the generic kernel
-    return 0;
+    for (int s = 0; s < 2; s++)
+        if (g.slot[s].has_key && g.slot[s].key == key) return s;
+    return -1;
+}
+
+// Start building key's tables and per-epoch kernels in the slot that is not
+// mining, on a background thread. Returns 1 if a build started, 0 if key is
+// already held or being built, -1 if the GPU is not set up.
+extern "C" int dgb_odo_gpu_prepare_key(int thr_id, uint32_t key)
+{
+    if (thr_id < 0 || thr_id >= MAX_GPUS || !g_init[thr_id]) return -1;
+    OdoGpu &g = g_odo[thr_id];
+    if (odo_find_slot(g, key) >= 0) return 0;
+    odo_bg_join(g);   // an earlier build (long finished in practice)
+    const int s = g.active < 0 ? 0 : 1 - g.active;
+    OdoSlot &sl = g.slot[s];
+    odo_spec_unload(sl.spec);
+    dgb_odo_build_tables(&sl.t, key);
+    sl.key = key;
+    sl.has_key = 1;
+    if (odo_want_generic() || !odo_cu_load()) return 1;
+    g.bg_slot = s;
+    g.bg = CreateThread(NULL, 0, odo_bg_main, (LPVOID)(intptr_t)thr_id, 0, NULL);
+    if (!g.bg) odo_spec_build(sl.spec, &sl.t);
+    return 1;
+}
+
+// Mine with key: switch to its slot if it is held (waiting for a background
+// build of it to finish), else build it now in the other slot. Returns 1 if
+// it was held (the GPU's kernel choice carries over), 0 if it was built now
+// (plain per-epoch kernel until the caller picks one), -1 on a CUDA error.
+extern "C" int dgb_odo_gpu_set_key(int thr_id, uint32_t key)
+{
+    if (thr_id < 0 || thr_id >= MAX_GPUS || !g_init[thr_id]) return -1;
+    OdoGpu &g = g_odo[thr_id];
+    int s = odo_find_slot(g, key);
+    const int held = s >= 0;
+    if (held) {
+        if (g.bg && g.bg_slot == s) odo_bg_join(g);
+    } else {
+        odo_bg_join(g);   // its slot may be the one we are about to reuse
+        s = g.active < 0 ? 0 : 1 - g.active;
+        OdoSlot &sl = g.slot[s];
+        odo_spec_unload(sl.spec);
+        dgb_odo_build_tables(&sl.t, key);
+        sl.key = key;
+        sl.has_key = 1;
+        odo_spec_build(sl.spec, &sl.t);   // failure just means the generic kernel
+        g.kind = DGB_ODO_EPOCH;
+    }
+    const OdoSlot &sl = g.slot[s];
+    cudaMemcpyToSymbol(d_odo, &sl.t, sizeof(sl.t), 0, cudaMemcpyHostToDevice);
+    cudaMemcpy(g_d_sbox[thr_id], &sl.t, ODO_SBOX_BYTES, cudaMemcpyHostToDevice);
+    if (odo_check("set_key")) return -1;
+    g.active = s;
+    return held;
 }
 
 extern "C" void dgb_odo_gpu_set_header(int thr_id, const uint32_t header[20])
 {
     cudaMemcpyToSymbol(d_header, header, 80, 0, cudaMemcpyHostToDevice);
-    if (dgb_odo_gpu_spec_loaded(thr_id))
-        cu.MemcpyHtoD(g_spec[thr_id].c_header, header, 80);
+    if (const OdoSpec *sp = odo_active_spec(thr_id))
+        cu.MemcpyHtoD(sp->c_header, header, 80);
 }
 
 extern "C" void dgb_odo_gpu_set_target(int thr_id, const uint32_t target[8])
 {
     cudaMemcpyToSymbol(d_target, target, 32, 0, cudaMemcpyHostToDevice);
-    if (dgb_odo_gpu_spec_loaded(thr_id))
-        cu.MemcpyHtoD(g_spec[thr_id].c_target, target, 32);
+    if (const OdoSpec *sp = odo_active_spec(thr_id))
+        cu.MemcpyHtoD(sp->c_target, target, 32);
 }
 
 extern "C" int dgb_odo_gpu_scan(int thr_id, uint32_t throughput, uint32_t startNonce,
@@ -828,8 +943,8 @@ extern "C" int dgb_odo_gpu_scan(int thr_id, uint32_t throughput, uint32_t startN
     const unsigned grid = (throughput + ODO_TPB - 1) / ODO_TPB;
     if (dgb_odo_gpu_specialized(thr_id)) {
         void *args[] = { &throughput, &startNonce, &g_d_sbox[thr_id], &g_d_res[thr_id] };
-        if (cu.LaunchKernel(g_spec[thr_id].scan[odo_spec_fn(thr_id)], grid, 1, 1, ODO_TPB, 1, 1, 0, 0, args, NULL)
-                != CUDA_SUCCESS) {
+        if (cu.LaunchKernel(odo_active_spec(thr_id)->scan[odo_spec_fn(thr_id)], grid, 1, 1,
+                            ODO_TPB, 1, 1, 0, 0, args, NULL) != CUDA_SUCCESS) {
             fprintf(stderr, "[odo-gpu] specialised kernel launch failed\n");
             return -1;
         }
@@ -856,8 +971,8 @@ extern "C" int dgb_odo_gpu_hash_one(int thr_id, uint32_t nonce, uint32_t out[8])
     if (cudaMalloc(&d_tmp, 8 * sizeof(uint32_t)) != cudaSuccess) return odo_check("hash_one alloc");
     if (dgb_odo_gpu_specialized(thr_id)) {
         void *args[] = { &nonce, &g_d_sbox[thr_id], &d_tmp };
-        if (cu.LaunchKernel(g_spec[thr_id].one[odo_spec_fn(thr_id)], 1, 1, 1, ODO_TPB, 1, 1, 0, 0, args, NULL)
-                != CUDA_SUCCESS)
+        if (cu.LaunchKernel(odo_active_spec(thr_id)->one[odo_spec_fn(thr_id)], 1, 1, 1,
+                            ODO_TPB, 1, 1, 0, 0, args, NULL) != CUDA_SUCCESS)
             memset(out, 0, 32);
     } else
         odo_gpu_hash_one_k<<<1, ODO_TPB>>>(nonce, g_d_sbox[thr_id], d_tmp);
