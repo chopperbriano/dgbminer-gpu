@@ -15,8 +15,45 @@ and Titan V, so those cards stay on it.
 is mined for your address. The only fee is the one your pool keeps (see
 [Default pool](#mining)).
 
-Builds with **MSVC on Windows x64** via **CMake + VSCode**. Driver versions,
-power limits and known hardware problems: [docs/DRIVERS.md](docs/DRIVERS.md).
+Driver versions, power limits and known hardware problems:
+[docs/DRIVERS.md](docs/DRIVERS.md).
+
+## The programs
+
+| Program | What it is |
+|---|---|
+| **`dgbminer-gpu-gui.exe`** | The desktop app: enter your wallet, press Start. Runs the miner for you and shows its dashboard and log. |
+| **`dgbminer-gpu.exe`** | The miner itself, a command-line program. The app needs it; you can also run it on its own. |
+| `gpu-bench.ps1`, `pool-test.ps1`, `soak.ps1`, `profile.ps1` | Optional PowerShell tools: benchmark, pool check, long-run test, kernel profiling. |
+
+Keep `dgbminer-gpu-gui.exe` and `dgbminer-gpu.exe` in the same folder.
+
+## Quick start with the desktop app
+
+1. Put `dgbminer-gpu.exe` and `dgbminer-gpu-gui.exe` in one folder and
+   double-click **`dgbminer-gpu-gui.exe`**. (If Windows says "Windows
+   protected your PC", choose *More info*, then *Run anyway*.)
+2. Open **Settings**, enter your DigiByte wallet address and pick the
+   algorithm (odo suits GPUs best). The pool is filled in for you (DigiHash);
+   you can type another stratum pool instead.
+3. Press **Save and start**. Later, the **Start** / **Stop** button in the top
+   bar runs and stops the miner.
+4. Watch the **Dashboard** tab: hashrate per GPU, accepted shares,
+   temperature and power. The **Log** tab shows the miner's output.
+
+Every card is used and tuned automatically. Your settings are kept, and
+"Start mining when the app opens" is in Settings. More in
+[Desktop app (GUI)](#desktop-app-gui).
+
+## Quick start from the command line
+
+```powershell
+.\dgbminer-gpu.exe odo dgb1qYOURADDRESS                  # all GPUs, default pool
+.\dgbminer-gpu.exe odo dgb1qYOURADDRESS -b 4048          # plus a dashboard at http://127.0.0.1:4048/
+.\dgbminer-gpu.exe --selftest                            # check a new build on your GPUs
+```
+
+See [Mining](#mining) for every option.
 
 ---
 
@@ -204,8 +241,9 @@ needed) and talks only to the miner's own API.
 
 ### Desktop app (GUI)
 
-`gui/` is a small Windows app (about 3 MB, uses the WebView2 runtime that
-ships with Windows 10/11) that runs the miner for you:
+`dgbminer-gpu-gui.exe` (source in `gui/`) is a small Windows app (about
+3 MB, uses the WebView2 runtime that ships with Windows 10/11) that runs
+`dgbminer-gpu.exe` for you:
 
 - Three tabs: **Dashboard** (the dashboard above), **Settings** and **Log**
   (the miner's output). The top bar shows the algorithm, the miner's
