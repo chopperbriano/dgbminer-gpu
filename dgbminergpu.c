@@ -104,6 +104,7 @@ BOOL  opt_quiet = FALSE;
 static int opt_retries = -1;
 static int opt_fail_pause = 10;
 static int opt_time_limit = 0;
+static int opt_power_limit = 0;   // --power-limit, % of each GPU's default (0 = leave it)
 static unsigned int time_limit_stop = 0;
 int opt_timeout = 300;
 // GPU batch size. By default (no --gpu-intensity, or "auto") each GPU's batch
@@ -395,6 +396,10 @@ void proper_exit(int reason)
          work_restart[i].restart = 1;
    }
    Sleep(250);
+   {
+      const int n = gpu_power_limit_restore();
+      if (n) applog(LOG_INFO, "Power limit put back on %d GPU(s)", n);
+   }
 #endif
 
 #ifdef WIN32
@@ -2750,6 +2755,14 @@ void parse_arg(int key, char *arg )
 	case 1111: // no-api
 		opt_no_api = TRUE;
 		break;
+	case 1113: // power-limit
+		v = atoi(arg);
+		if (v < 1 || v > 100) {
+			fprintf(stderr, "Invalid --power-limit value: %s (give 1-100, %% of the card's default)\n", arg);
+			exit(1);
+		}
+		opt_power_limit = v;
+		break;
 	case 1112: // log-file
 	{
 		extern FILE *applog_file;
@@ -4402,6 +4415,15 @@ int main(int argc, char *argv[])
            }
            applog(LOG_INFO, "GPU mode: %d worker thread(s), one per device"
                   " (%d available)", opt_n_threads, ngpu);
+           // Before the workers start, so their kernel timing sees the limit.
+           for (int k = 0; opt_power_limit && k < opt_n_threads; k++) {
+               const int dev = gpu_device_for_thread(k);
+               char m[200];
+               if (gpu_power_limit_set(dev, opt_power_limit, m, sizeof(m)) == 0)
+                   applog(LOG_INFO, "GPU #%d: %s", dev, m);
+               else
+                   applog(LOG_WARNING, "GPU #%d: %s", dev, m);
+           }
        }
    }
 #endif

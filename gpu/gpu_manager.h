@@ -86,6 +86,14 @@ typedef struct {
 #define GPU_THROTTLE_OTHER   4   // hardware slowdown with no cause given
 int gpu_sensors_read(int device, GpuSensors *out);
 
+// --power-limit: set device's board power limit to pct% (1-100) of its
+// default, kept within what the card allows. Needs administrator rights
+// unless the limit is already there. Writes a line for the log to msg.
+// Returns 0 when the limit is in place, -1 otherwise (mining goes on).
+int gpu_power_limit_set(int device, int pct, char *msg, int len);
+// Put back every limit gpu_power_limit_set changed. Returns how many.
+int gpu_power_limit_restore(void);
+
 #ifdef __cplusplus
 }
 #endif

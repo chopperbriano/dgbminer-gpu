@@ -271,7 +271,9 @@ static char *gethelp(char *params)
  * JSON object; the legacy "summary|" text commands still work.
  *
  * Writes: "POST /1/pause" and "POST /1/resume", optionally "?gpu=N" (a
- * worker slot as in /1/summary). They need --api-token and the header
+ * worker slot as in /1/summary); "POST /1/pool"; "POST /1/quit" ends the
+ * miner the way Ctrl+C does (power limits are put back), which is how the
+ * desktop app stops it. They need --api-token and the header
  * "Authorization: Bearer <token>"; without --api-token there are no writes.
  * Requiring that header also stops a web page from posting here: browsers
  * preflight it, and this server answers no preflight.
@@ -535,17 +537,22 @@ static int http_api(SOCKETTYPE c, const char *req)
 
 	const int pause = route_is(path, "/1/pause"), resume = route_is(path, "/1/resume");
 	const int pool = route_is(path, "/1/pool");
+	const int quit = route_is(path, "/1/quit");
+	int quit_now = 0;
 
 	if (!post && route_is(path, "/1/summary"))
 		json_summary(body, sizeof(body));
 	else if (!post && route_is(path, "/1/config"))
 		json_config(body, sizeof(body));
-	else if (post && (pause || resume || pool)) {
+	else if (post && (pause || resume || pool || quit)) {
 		if (!api_write_allowed(req)) {
 			status = "403 Forbidden";
 			snprintf(body, sizeof(body), "{\"error\":\"%s\"}", opt_api_token
 			         ? "wrong or missing Authorization: Bearer token"
 			         : "API writes are off; start the miner with --api-token");
+		} else if (quit) {
+			snprintf(body, sizeof(body), "{\"quit\":true}");
+			quit_now = 1;
 		} else if (pool)
 			api_pool(body, sizeof(body), req, &status);
 		else
@@ -563,6 +570,11 @@ static int http_api(SOCKETTYPE c, const char *req)
 		status, blen);
 	send_all(c, head, hlen);
 	send_all(c, body, blen);
+	if (quit_now) {
+		applog(LOG_NOTICE, "Quit requested through the API");
+		CLOSESOCKET(c);
+		proper_exit(0);
+	}
 	return 1;
 }
 

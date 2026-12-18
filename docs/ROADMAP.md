@@ -83,6 +83,10 @@ runs.
 - [x] Per-GPU temperature, power, fan and SM clock through NVML, loaded at
       runtime from System32 and matched to CUDA devices by PCI bus id. Shown
       in the 60 s log line and the API.
+- [x] `--power-limit=PCT` (1-100% of each card's default) and a slider in the
+      app. Set through NVML before mining (needs administrator), put back on
+      Ctrl+C, `--time-limit` and `POST /1/quit`, which the app now uses to
+      stop the miner. Not verified on a GPU yet.
 
 ## Phase 4: GUI-ready API and GUI
 

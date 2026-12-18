@@ -1,4 +1,5 @@
-// Per-GPU temperature, power, fan and clock through NVML.
+// Per-GPU temperature, power, fan and clock through NVML, and the power
+// limit (--power-limit), which is put back when the miner exits.
 //
 // nvml.dll ships with every NVIDIA driver (System32), so it is loaded at run
 // time instead of linking the CUDA toolkit's nvml.lib: the miner still starts
@@ -8,6 +9,7 @@
 
 #include "gpu_manager.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #if defined(USE_CUDA) && defined(_WIN32)
@@ -26,6 +28,8 @@ typedef nvmlReturn_t (*pfn_clock)(nvmlDevice_t, int, unsigned int *);
 typedef struct { unsigned int gpu, memory; } nvmlUtilization_t;
 typedef nvmlReturn_t (*pfn_util)(nvmlDevice_t, nvmlUtilization_t *);
 typedef nvmlReturn_t (*pfn_u64)(nvmlDevice_t, unsigned long long *);
+typedef nvmlReturn_t (*pfn_uint2)(nvmlDevice_t, unsigned int *, unsigned int *);
+typedef nvmlReturn_t (*pfn_set)(nvmlDevice_t, unsigned int);
 
 static struct {
     pfn_init   init;
@@ -36,12 +40,18 @@ static struct {
     pfn_clock  clock;         // nvmlDeviceGetClockInfo (MHz)
     pfn_util   util;          // nvmlDeviceGetUtilizationRates (%)
     pfn_u64    reasons;       // nvmlDeviceGetCurrentClocksEventReasons / ...ThrottleReasons
+    pfn_uint   pl_default;    // nvmlDeviceGetPowerManagementDefaultLimit (mW)
+    pfn_uint   pl_get;        // nvmlDeviceGetPowerManagementLimit (mW)
+    pfn_uint2  pl_range;      // nvmlDeviceGetPowerManagementLimitConstraints (mW)
+    pfn_set    pl_set;        // nvmlDeviceSetPowerManagementLimit (mW; administrator)
 } nv;
 
 static std::once_flag g_once;
 static int            g_ok = 0;
 static nvmlDevice_t   g_dev[DGB_MAX_GPUS];
 static int            g_have[DGB_MAX_GPUS];
+static unsigned int   g_pl_orig[DGB_MAX_GPUS];   // mW before --power-limit; 0 = not changed
+static std::mutex     g_pl_lock;
 
 static void nvml_load(void)
 {
@@ -63,6 +73,10 @@ static void nvml_load(void)
     nv.reasons     = (pfn_u64)   GetProcAddress(h, "nvmlDeviceGetCurrentClocksEventReasons");
     if (!nv.reasons)   // the older name, same function
         nv.reasons = (pfn_u64)   GetProcAddress(h, "nvmlDeviceGetCurrentClocksThrottleReasons");
+    nv.pl_default  = (pfn_uint)  GetProcAddress(h, "nvmlDeviceGetPowerManagementDefaultLimit");
+    nv.pl_get      = (pfn_uint)  GetProcAddress(h, "nvmlDeviceGetPowerManagementLimit");
+    nv.pl_range    = (pfn_uint2) GetProcAddress(h, "nvmlDeviceGetPowerManagementLimitConstraints");
+    nv.pl_set      = (pfn_set)   GetProcAddress(h, "nvmlDeviceSetPowerManagementLimit");
     if (!nv.init || !nv.by_pci || nv.init() != 0) return;
 
     int n = 0;
@@ -110,7 +124,80 @@ extern "C" int gpu_sensors_read(int device, GpuSensors *out)
     return 0;
 }
 
+static const char *pl_error(nvmlReturn_t r)
+{
+    switch (r) {
+    case 3:  return "this card or driver does not allow changing it";
+    case 4:  return "needs administrator rights (run the miner, or the app, as administrator)";
+    default: return "NVML refused it";
+    }
+}
+
+extern "C" int gpu_power_limit_set(int device, int pct, char *msg, int len)
+{
+    if (len > 0) msg[0] = 0;
+    std::call_once(g_once, nvml_load);
+    if (!g_ok || device < 0 || device >= DGB_MAX_GPUS || !g_have[device]) {
+        snprintf(msg, len, "power limit not set: NVML (part of the NVIDIA driver) is not available");
+        return -1;
+    }
+    if (!nv.pl_default || !nv.pl_get || !nv.pl_set) {
+        snprintf(msg, len, "power limit not set: this driver's NVML has no power limit functions");
+        return -1;
+    }
+    const nvmlDevice_t d = g_dev[device];
+    unsigned int def = 0, cur = 0, lo = 0, hi = 0;
+    nvmlReturn_t r = nv.pl_default(d, &def);
+    if (r == 0) r = nv.pl_get(d, &cur);
+    if (r != 0 || def == 0) {
+        snprintf(msg, len, "power limit not set: %s", pl_error(r ? r : 3));
+        return -1;
+    }
+    if (!nv.pl_range || nv.pl_range(d, &lo, &hi) != 0) { lo = 0; hi = def; }
+
+    unsigned int want = (unsigned int)((unsigned long long)def * (unsigned)pct / 100);
+    const char *note = "";
+    if (lo && want < lo) { want = lo; note = ", raised to the card's minimum"; }
+    if (hi && want > hi) { want = hi; note = ", lowered to the card's maximum"; }
+
+    std::lock_guard<std::mutex> lk(g_pl_lock);
+    if (want != cur) {
+        r = nv.pl_set(d, want);
+        if (r != 0) {
+            snprintf(msg, len, "power limit %u W not set: %s (it stays at %u W)",
+                     (want + 500) / 1000, pl_error(r), (cur + 500) / 1000);
+            return -1;
+        }
+        if (!g_pl_orig[device]) g_pl_orig[device] = cur;
+    }
+    snprintf(msg, len, "power limit %u W (%d%% of the %u W default%s; card allows %u-%u W)",
+             (want + 500) / 1000, pct, (def + 500) / 1000, note,
+             (lo + 500) / 1000, (hi + 500) / 1000);
+    return 0;
+}
+
+extern "C" int gpu_power_limit_restore(void)
+{
+    std::lock_guard<std::mutex> lk(g_pl_lock);
+    int n = 0;
+    for (int i = 0; i < DGB_MAX_GPUS; i++) {
+        if (!g_pl_orig[i]) continue;
+        if (nv.pl_set && nv.pl_set(g_dev[i], g_pl_orig[i]) == 0) n++;
+        g_pl_orig[i] = 0;
+    }
+    return n;
+}
+
 #else
+
+extern "C" int gpu_power_limit_set(int device, int pct, char *msg, int len)
+{
+    (void)device; (void)pct;
+    if (len > 0) snprintf(msg, len, "power limit not set: built without GPU support");
+    return -1;
+}
+
+extern "C" int gpu_power_limit_restore(void) { return 0; }
 
 extern "C" int gpu_sensors_read(int device, GpuSensors *out)
 {

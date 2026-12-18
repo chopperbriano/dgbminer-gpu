@@ -79,6 +79,7 @@ struct Settings {
     password: String,
     devices: String,
     intensity: String,
+    power_limit: u32, // % of each GPU's default power limit; 0 = leave it as it is
     api_port: u16,
     extra_args: String,
     miner_path: String,
@@ -95,6 +96,7 @@ impl Default for Settings {
             password: String::new(),
             devices: String::new(),
             intensity: String::new(),
+            power_limit: 0,
             api_port: 4048,
             extra_args: String::new(),
             miner_path: String::new(),
@@ -201,6 +203,9 @@ fn validate(s: &Settings) -> Result<(), String> {
     if !(i.is_empty() || i == "auto" || i.chars().all(|c| c.is_ascii_digit() || c == ',')) {
         return Err("intensity: leave empty (auto) or give N or N,N,...".into());
     }
+    if s.power_limit > 100 {
+        return Err("power limit: 1-100 (% of the card's default), or Off".into());
+    }
     if s.api_port < 1024 {
         return Err("API port must be 1024-65535".into());
     }
@@ -234,6 +239,9 @@ fn build_args(s: &Settings, token: &str) -> Vec<String> {
     let i = s.intensity.trim();
     if !i.is_empty() && i != "auto" {
         a.extend(["-i".into(), i.to_string()]);
+    }
+    if s.power_limit > 0 {
+        a.extend(["--power-limit".into(), s.power_limit.to_string()]);
     }
     a.extend(["-b".into(), format!("127.0.0.1:{}", s.api_port)]);
     a.extend(["--api-token".into(), token.to_string()]);
@@ -383,9 +391,29 @@ fn spawn(app: &Arc<App>, g: &mut Inner) -> Result<(), String> {
     Ok(())
 }
 
-fn kill(g: &mut Inner) {
+// Ask the miner to quit through its API first, so it ends the way Ctrl+C
+// does and puts back the GPUs' power limits; kill it if it does not answer
+// or has not ended within 3 s.
+fn kill(g: &mut Inner, token: &str) {
     if let Some(mut c) = g.child.take() {
-        let _ = c.kill();
+        let asked = matches!(
+            http(g.port, "POST", "/1/quit", "", Some(token), Duration::from_millis(1500)),
+            Ok((200, _))
+        );
+        let mut ended = false;
+        if asked {
+            let until = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < until {
+                if let Ok(Some(_)) = c.try_wait() {
+                    ended = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        if !ended {
+            let _ = c.kill();
+        }
         let _ = c.wait();
         gui_log(g, "miner stopped");
     }
@@ -536,7 +564,7 @@ fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Result<String,
         return Ok("saved".into());
     }
     gui_log(&mut g, "settings changed: restarting the miner");
-    kill(&mut g);
+    kill(&mut g, &a.token);
     g.backoff = 0;
     g.restarts = 0;
     g.last_exit = None;
@@ -594,7 +622,7 @@ fn stop(app: State<'_, Arc<App>>) -> Result<(), String> {
             return Ok(());
         }
     }
-    kill(&mut g);
+    kill(&mut g, &app.token);
     Ok(())
 }
 
@@ -819,7 +847,7 @@ fn main() {
                 if let Some(app) = handle.try_state::<Arc<App>>() {
                     let mut g = app.lock();
                     g.want = false;
-                    kill(&mut g);
+                    kill(&mut g, &app.token);
                 }
             }
         });

@@ -34,6 +34,9 @@ const CSS = `
 .form h3 { grid-column: 1 / -1; font-size: 13px; font-weight: 600; margin: 14px 0 0; padding-top: 12px;
            border-top: 1px solid var(--grid); }
 .form h3:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.power { display: flex; align-items: center; gap: 12px; }
+.power input { flex: 1; }
+.power-out { min-width: 3.5em; font-variant-numeric: tabular-nums; }
 .hint { grid-column: 2; margin-top: -4px; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .hint.err { color: var(--critical); }
 .form select { justify-self: start; }
@@ -80,6 +83,7 @@ const FIELDS = [
   ["password", "Pool password", "Usually leave empty (sends x).", "text", "Mining"],
   ["devices", "GPUs", "Empty = all GPUs. Or device numbers, e.g. 0,2", "text", "GPUs"],
   ["intensity", "Intensity", "Empty = auto (recommended). Or N, or one N per GPU.", "text", "GPUs"],
+  ["power_limit", "Power limit", "Each GPU's power limit, as % of the card's default (100% = default). Off leaves it as it is. Needs the app run as administrator (right-click, Run as administrator); without that the miner logs a warning and mines at the card's current limit. Put back when the miner stops.", "power", "GPUs"],
   ["api_port", "API port", "Local port for the dashboard; change it to run two miners.", "number", "Advanced"],
   ["extra_args", "Extra options", "Passed to the miner as is, e.g. --testnet", "text", "Advanced"],
   ["miner_path", "Miner program", null, "text", "Advanced"],
@@ -129,9 +133,16 @@ function build() {
     const box = adv || grid;
     const id = "gui_" + key;
     const input = kind === "select" ? el("select", { id })
+      : kind === "power" ? el("input", { id, type: "range", min: "0", max: "100", step: "1" })
       : el("input", { id, type: kind, spellcheck: "false", ...(kind === "number" ? { min: "1024", max: "65535" } : {}) });
     form[key] = input;
-    box.append(el("label", { for: id, text: label }), input);
+    if (kind === "power") {
+      // slider 0-100: 0 is Off (the miner leaves the limit alone)
+      $g.powerOut = el("output", { for: id, class: "power-out" });
+      input.oninput = showPower;
+      box.append(el("label", { for: id, text: label }), el("div", { class: "power" }, input, $g.powerOut));
+    } else
+      box.append(el("label", { for: id, text: label }), input);
     if (key === "miner_path") { minerHint = el("div", { class: "hint" }); box.append(minerHint); }
     else if (hint) box.append(el("div", { class: "hint", text: hint }));
     if (key === "intensity") {
@@ -192,6 +203,7 @@ function fillForm() {
   form.pools.onchange = onPoolChange;
   form.autostart.checked = !!s.autostart;
   form.restart.checked = !!s.restart;
+  showPower();
   $g.file.textContent = "Saved in " + state.settings_file;
   $g.formMsg.textContent = "";
 }
@@ -228,9 +240,15 @@ function onPoolChange() {
   form.pools.value = poolFor(form.algo.value, form.pools.value);
 }
 
+function showPower() {
+  const v = Number(form.power_limit.value) || 0;
+  $g.powerOut.textContent = v ? v + "%" : "Off";
+}
+
 function readForm() {
   const s = {};
-  for (const [key, , , kind] of FIELDS) s[key] = kind === "number" ? Number(form[key].value) || 0 : form[key].value.trim();
+  for (const [key, , , kind] of FIELDS)
+    s[key] = kind === "number" || kind === "power" ? Number(form[key].value) || 0 : form[key].value.trim();
   s.autostart = form.autostart.checked;
   s.restart = form.restart.checked;
   return s;

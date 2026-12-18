@@ -116,7 +116,9 @@ There is no installer. Copy these into one folder:
 - **Settings stay with the Windows user, not the exe.** The app keeps them in
   `%APPDATA%\org.dgbminergpu.gui\settings.json`; copy that file to keep
   them, or enter wallet and pool again.
-- **Power limit** (`nvidia-smi -pl`) is per PC and resets at every reboot.
+- **Power limit** (`--power-limit`, the app's slider, or `nvidia-smi -pl`)
+  is per PC and resets at every reboot. Setting it needs administrator
+  rights.
 - **First odo start** on a GPU takes a few seconds more: the driver compiles
   that epoch's kernels and the miner times them (`odo kernel ...` in the log).
 
@@ -227,6 +229,29 @@ one GPU fails (driver reset, unstable overclock, out of memory) it is reset and
 retried after 5 s, then 10, 20 ... up to 5 minutes while it keeps failing; the
 others keep mining, and the log says "recovered" when it is back.
 
+### Power limit
+
+`--power-limit=PCT` sets every GPU the miner uses to PCT% (1-100) of that
+card's default power limit, before mining starts; 100 is the default. The
+log shows the result per GPU, e.g. `GPU #0: power limit 360 W (80% of the
+450 W default; card allows 150-600 W)`. A value under the card's minimum
+is raised to the minimum (an RTX 4090 goes no lower than about a third).
+
+```powershell
+.\dgbminer-gpu.exe qubit dgb1qYOURADDRESS --power-limit 85
+```
+
+- **Needs administrator rights:** run the command prompt (or the app) as
+  administrator. Without them the miner logs a warning and mines at the
+  card's current limit.
+- **Put back when the miner stops** with Ctrl+C, `--time-limit`, the app's
+  Stop button, closing the app, or `POST /1/quit`. A crash, a killed process
+  or a power cut leaves the lower limit in place until the next reboot (or
+  the next start with `--power-limit 100`).
+- Mining GPUs are usually power-bound (an RTX 4090 sits at its 450 W limit
+  on qubit), so a lower limit costs some hashrate but often less than the
+  watts it saves. Try 80-90% and compare H/s per watt on the dashboard.
+
 ### Dashboard
 
 With `-b 4048` the miner also serves a dashboard at http://127.0.0.1:4048/ :
@@ -260,8 +285,13 @@ needed) and talks only to the miner's own API.
   algorithm moves a DigiHash pool to that algorithm's port, and typing a
   DigiHash port picks its algorithm. Any other pool is kept exactly as
   typed. The app applies the same rule when it saves.
+- **Power limit** (Settings, GPUs): a slider from Off to 100% of each card's
+  default power limit. Off leaves the cards' limits as they are. It needs
+  the app to run as administrator (right-click, *Run as administrator*);
+  without that the Log tab shows a warning and mining goes on at the
+  current limit. The limits are put back when the miner stops.
 - Saving while the miner runs restarts it if a setting it uses changed
-  (algorithm, wallet, pool, GPUs, intensity, ...): the miner reads them only
+  (algorithm, wallet, pool, GPUs, intensity, power limit, ...): the miner reads them only
   when it starts. Changing only the app's own options leaves it running.
 - Pause/resume and pool switching are already unlocked (the app makes up an
   API token for each session). "Pool stats for this wallet" opens DigiHash's
@@ -305,6 +335,9 @@ A paused GPU stops within one batch and frees its memory, so you can game on
 it; the pool connection stays up and resuming takes a second or two (qubit
 re-times its AES layouts, odo recompiles its epoch kernel). Without
 `--api-token` the API is read-only.
+
+`POST /1/quit` (same header) ends the miner the way Ctrl+C does, putting
+back any power limit it set. The app stops its miner this way.
 
 ### Switch pools (API)
 

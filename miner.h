@@ -657,6 +657,7 @@ Every NVIDIA GPU is used and each one tunes its own batch size.\n\
 Common options:\n\
   -d, --devices=0,2       use only these GPUs (default: all)\n\
   -i, --gpu-intensity=N   fix the batch at 2^N nonces (default: auto)\n\
+      --power-limit=PCT   GPU power limit, % of the card's default (administrator)\n\
   -p, --pass=X            pool password, e.g. d=8 to request a difficulty\n\
   -b, --api-bind=PORT     JSON status at http://127.0.0.1:PORT/1/summary\n\
   -c, --config=FILE       read these options from a JSON file\n\
@@ -700,6 +701,8 @@ All options:\n\
   -d, --devices=N[,N..] CUDA devices to use (default: all)\n\
   -i, --gpu-intensity=N[,N..]|auto  batch size 2^N nonces per launch (8-26)\n\
                         default auto: each GPU sizes batches to ~60 ms\n\
+      --power-limit=PCT set each GPU's power limit to PCT% (1-100) of its\n\
+                        default; needs administrator; put back on exit\n\
       --no-gpu          mine on the CPU (slow; for testing)\n\
   -t, --threads=N       CPU threads with --no-gpu\n\
   -N, --param-n=N       scrypt N (default 1024)\n\
@@ -711,7 +714,7 @@ All options:\n\
                         so the desktop app can show a miner started here\n\
       --no-api          no API at all\n\
       --api-remote      allow the old text API commands that change settings\n\
-      --api-token=T     allow POST /1/pause, /1/resume and /1/pool with the header\n\
+      --api-token=T     allow POST /1/pause, /1/resume, /1/pool and /1/quit with the header\n\
                         Authorization: Bearer T (writes are off without it)\n\
       --paused          start with every GPU paused (resume through the API)\n\
       --log-file=FILE   also append the log to FILE (no colours, flushed per line)\n\
@@ -784,6 +787,7 @@ static struct option const options[] = {
         { "no-api", 0, NULL, 1111 },
         { "log-file", 1, NULL, 1112 },
         { "paused", 0, NULL, 1110 },
+        { "power-limit", 1, NULL, 1113 },
         { "version", 0, NULL, 'V' },
         { 0, 0, 0, 0 }
 };
