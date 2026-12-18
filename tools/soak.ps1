@@ -173,11 +173,13 @@ finally {
         $avg = if ($st.n) { "{0:N2} MH/s" -f ($st.sum / $st.n / 1e6) } else { "-" }
         "| #$k | $($st.name) | $avg | $($st.tmax) C | $($st.pmax) W | $($st.thermal) | $($st.fail) |"
     }
+    # Windows PowerShell 5.1: Measure-Object -Property cannot read hashtable keys.
+    $gpuFails = 0; foreach ($st in $gpuStats.Values) { $gpuFails += $st.fail }
     $verdict = if ($samples -eq 0) { "FAIL: the miner never answered" }
                elseif ($acc -eq 0) { "FAIL: no accepted shares" }
                elseif ($stalls -gt 0) { "Ran, but stalled $stalls time(s) (no accepted share for $StallMin min): see events.log and stall-N.log" }
                elseif ($restarts -gt 0) { "Ran, but the miner restarted $restarts time(s): see events.log and miner.log" }
-               elseif (($gpuStats.Values | Measure-Object -Property fail -Sum).Sum -gt 0) { "Ran, with GPU failures: see events.log" }
+               elseif ($gpuFails -gt 0) { "Ran, with GPU failures: see events.log" }
                else { "OK" }
     $out = @(
         "# DGBMiner GPU soak test",
