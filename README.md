@@ -286,10 +286,14 @@ needed) and talks only to the miner's own API.
   DigiHash port picks its algorithm. Any other pool is kept exactly as
   typed. The app applies the same rule when it saves.
 - **Power limit** (Settings, GPUs): a slider from Off to 100% of each card's
-  default power limit. Off leaves the cards' limits as they are. It needs
-  the app to run as administrator (right-click, *Run as administrator*);
-  without that the Log tab shows a warning and mining goes on at the
-  current limit. The limits are put back when the miner stops.
+  default power limit. Off leaves the cards' limits as they are. Windows
+  lets only an administrator change it: when the app is not running as
+  administrator, Settings and the Dashboard say so and offer **Restart as
+  administrator** (Windows asks to confirm; mining stops for a moment and
+  starts again in the new window). Or right-click the app and choose *Run as
+  administrator*. Each GPU card on the dashboard shows the limit in force
+  ("power limit 382 W") and a warning if the miner could not set it. The
+  cards' own limits are put back when the miner stops.
 - Saving while the miner runs restarts it if a setting it uses changed
   (algorithm, wallet, pool, GPUs, intensity, power limit, ...): the miner reads them only
   when it starts. Changing only the app's own options leaves it running.
@@ -337,7 +341,9 @@ re-times its AES layouts, odo recompiles its epoch kernel). Without
 `--api-token` the API is read-only.
 
 `POST /1/quit` (same header) ends the miner the way Ctrl+C does, putting
-back any power limit it set. The app stops its miner this way.
+back any power limit it set. The app and `soak.ps1` stop the miner this way.
+In `/1/summary` each GPU carries `power_limit` (W, the limit in force) and,
+when `--power-limit` could not set it, `power_limit_error`.
 
 ### Switch pools (API)
 

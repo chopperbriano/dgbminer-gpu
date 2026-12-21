@@ -75,12 +75,26 @@ $failedNow = @{}
 
 $margs = @($Algo, $user)
 if ($Pool) { $margs += $Pool }
-$margs += @("-b", "127.0.0.1:$ApiPort", "--log-file", "`"$minerLog`"")
+# A token for this run only, so the script can end the miner through the API
+# the way Ctrl+C does (a --power-limit in -Extra is then put back).
+$token = [guid]::NewGuid().ToString("N")
+$margs += @("-b", "127.0.0.1:$ApiPort", "--api-token", $token, "--log-file", "`"$minerLog`"")
 if ($Extra) { $margs += $Extra }
 
 $start = Get-Date
 $deadline = $start.AddHours($Hours)
 $p = $null
+
+# Ask the miner to quit (POST /1/quit); kill it if it has not ended in 5 s.
+function Stop-Miner {
+    if (-not $script:p -or $script:p.HasExited) { return }
+    try {
+        Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$ApiPort/1/quit" -TimeoutSec 3 `
+            -Headers @{ Authorization = "Bearer $token" } | Out-Null
+        [void]$script:p.WaitForExit(5000)
+    } catch { }
+    if (-not $script:p.HasExited) { Stop-Process -Id $script:p.Id -Force -ErrorAction SilentlyContinue }
+}
 
 function Start-Miner {
     $script:p = Start-Process -FilePath $exe -ArgumentList $margs -PassThru -WindowStyle Minimized
@@ -148,7 +162,7 @@ try {
             try { Get-Content -Path $minerLog -Tail 300 | Set-Content -Path $keep -Encoding utf8 } catch { }
             Write-Event ("STALL: no accepted share for {0} min (hashrate {1:N2} MH/s, pool connected {2}); end of miner.log saved to stall-{3}.log; restarting the miner" -f `
                 $StallMin, ($s.hashrate / 1e6), $s.pool.connected, $stalls)
-            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Stop-Miner
             Start-Sleep -Seconds 5
             $accBase += $lastAcc; $rejBase += $lastRej; $lastAcc = 0; $lastRej = 0
             $restarts++
@@ -162,7 +176,7 @@ try {
 }
 finally {
     if ($p -and -not $p.HasExited) {
-        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        Stop-Miner
         Write-Event "miner stopped (end of test)"
     }
     $acc = $accBase + $lastAcc; $rej = $rejBase + $lastRej

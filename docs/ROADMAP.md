@@ -86,7 +86,12 @@ runs.
 - [x] `--power-limit=PCT` (1-100% of each card's default) and a slider in the
       app. Set through NVML before mining (needs administrator), put back on
       Ctrl+C, `--time-limit` and `POST /1/quit`, which the app now uses to
-      stop the miner. Not verified on a GPU yet.
+      stop the miner, and soak.ps1. `/1/summary` reports each GPU's limit
+      in force and why it could not be set; the dashboard shows both. The
+      app knows whether it runs as administrator, warns in Settings and on
+      the dashboard when it does not, and can restart itself as
+      administrator (mining resumes in the new window). Not verified on a
+      GPU yet.
 
 ## Phase 4: GUI-ready API and GUI
 
@@ -115,9 +120,9 @@ runs.
       gate in place isn't worth the risk). Saving settings while the miner
       runs restarts it when anything it was started with changed; the
       app's own options (autostart, restart) leave it running.
-- [ ] `config.json` reloads when the file changes (low value now that the
-      API can switch pools and the GUI restarts the miner on a settings
-      change; recommend dropping it).
+- [-] Dropped: `config.json` reloads when the file changes. The API
+      switches pools live and the app restarts the miner on a settings
+      change, which covers it.
 - [x] Dashboard at `/` on the API port (web/dashboard.html, embedded at
       build time, about 17 KB): hashrate hero figure and 10-minute chart
       with crosshair, share/difficulty/uptime tiles, per-GPU table with

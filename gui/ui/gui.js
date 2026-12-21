@@ -37,8 +37,9 @@ const CSS = `
 .power { display: flex; align-items: center; gap: 12px; }
 .power input { flex: 1; }
 .power-out { min-width: 3.5em; font-variant-numeric: tabular-nums; }
+.hint.admin { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .hint { grid-column: 2; margin-top: -4px; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
-.hint.err { color: var(--critical); }
+.hint.err, .hint .err { color: var(--critical); }
 .form select { justify-self: start; }
 .form input[type=number] { justify-self: start; width: 110px; }
 .checks { grid-column: 2; display: flex; flex-wrap: wrap; gap: 6px 20px; }
@@ -83,7 +84,7 @@ const FIELDS = [
   ["password", "Pool password", "Usually leave empty (sends x).", "text", "Mining"],
   ["devices", "GPUs", "Empty = all GPUs. Or device numbers, e.g. 0,2", "text", "GPUs"],
   ["intensity", "Intensity", "Empty = auto (recommended). Or N, or one N per GPU.", "text", "GPUs"],
-  ["power_limit", "Power limit", "Each GPU's power limit, as % of the card's default (100% = default). Off leaves it as it is. Needs the app run as administrator (right-click, Run as administrator); without that the miner logs a warning and mines at the card's current limit. Put back when the miner stops.", "power", "GPUs"],
+  ["power_limit", "Power limit", "Each GPU's power limit, as % of the card's default (100% = default). Off leaves it as it is. Windows lets only an administrator change it. The cards' own limits are put back when the miner stops.", "power", "GPUs"],
   ["api_port", "API port", "Local port for the dashboard; change it to run two miners.", "number", "Advanced"],
   ["extra_args", "Extra options", "Passed to the miner as is, e.g. --testnet", "text", "Advanced"],
   ["miner_path", "Miner program", null, "text", "Advanced"],
@@ -114,9 +115,11 @@ function build() {
   }
   tabs.hidden = false;
 
-  // dashboard: a banner when nothing is mining
+  // dashboard: a banner when nothing is mining, one when the power limit
+  // cannot be set
   $g.banner = el("section", { class: "card banner", hidden: true });
-  byId("view-dash").prepend($g.banner);
+  $g.adminBanner = el("section", { class: "card banner", hidden: true });
+  byId("view-dash").prepend($g.adminBanner, $g.banner);
   byId("poolActions").append(el("button", { type: "button", text: "Change pool", onclick: () => show("settings") }));
 
   // settings view
@@ -141,10 +144,15 @@ function build() {
       $g.powerOut = el("output", { for: id, class: "power-out" });
       input.oninput = showPower;
       box.append(el("label", { for: id, text: label }), el("div", { class: "power" }, input, $g.powerOut));
+      // shown when a limit is chosen but the app is not running as administrator
+      $g.powerAdmin = el("div", { class: "hint admin", hidden: true },
+        el("span", { class: "err", text: "The app is not running as administrator, so the miner cannot set this limit. " }),
+        adminButton());
     } else
       box.append(el("label", { for: id, text: label }), input);
     if (key === "miner_path") { minerHint = el("div", { class: "hint" }); box.append(minerHint); }
     else if (hint) box.append(el("div", { class: "hint", text: hint }));
+    if (kind === "power") box.append($g.powerAdmin);
     if (key === "intensity") {
       // app options sit with the GPU group, before Advanced
       form.autostart = el("input", { type: "checkbox", id: "gui_autostart" });
@@ -243,6 +251,16 @@ function onPoolChange() {
 function showPower() {
   const v = Number(form.power_limit.value) || 0;
   $g.powerOut.textContent = v ? v + "%" : "Off";
+  $g.powerAdmin.hidden = !v || !state || state.elevated;
+}
+
+function adminButton() {
+  return el("button", { type: "button", text: "Restart as administrator", onclick: restartAsAdmin });
+}
+
+async function restartAsAdmin() {
+  try { await invoke("restart_as_admin"); }
+  catch (e) { formMsg(String(e), false); poll(); }
 }
 
 function readForm() {
@@ -345,6 +363,17 @@ function renderStatus() {
            : el("button", { type: "button", class: "primary", text: "Start mining", onclick: mainAction }));
     $g.banner.hidden = false;
   } else $g.banner.hidden = true;
+
+  // a power limit is chosen but this app cannot set it
+  const pl = state.settings.power_limit;
+  if (pl && !state.elevated && !stopped && !attached) {
+    $g.adminBanner.replaceChildren(
+      el("div", { class: "grow" }, el("strong", { text: `Power limit ${pl}% is not applied` }),
+        el("div", { class: "muted", text: "Windows lets only an administrator change a GPU's power limit, so the cards run at their current limit." })),
+      adminButton());
+    $g.adminBanner.hidden = false;
+  } else $g.adminBanner.hidden = true;
+  if ($g.powerAdmin) $g.powerAdmin.hidden = !(Number(form.power_limit.value) || 0) || state.elevated;
 
   const m = st.miner;
   if (minerHint) {

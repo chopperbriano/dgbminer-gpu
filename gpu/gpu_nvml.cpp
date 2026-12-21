@@ -52,6 +52,7 @@ static nvmlDevice_t   g_dev[DGB_MAX_GPUS];
 static int            g_have[DGB_MAX_GPUS];
 static unsigned int   g_pl_orig[DGB_MAX_GPUS];   // mW before --power-limit; 0 = not changed
 static std::mutex     g_pl_lock;
+static char           g_pl_err[DGB_MAX_GPUS][200];  // why the last set failed ("" = it did not)
 
 static void nvml_load(void)
 {
@@ -96,7 +97,7 @@ static void nvml_load(void)
 extern "C" int gpu_sensors_read(int device, GpuSensors *out)
 {
     memset(out, 0, sizeof(*out));
-    out->temp_c = out->power_w = out->fan_pct = out->sm_mhz = out->util_pct = -1;
+    out->temp_c = out->power_w = out->fan_pct = out->sm_mhz = out->util_pct = out->power_limit_w = -1;
     std::call_once(g_once, nvml_load);
     if (!g_ok || device < 0 || device >= DGB_MAX_GPUS || !g_have[device]) return -1;
 
@@ -106,6 +107,8 @@ extern "C" int gpu_sensors_read(int device, GpuSensors *out)
         out->temp_c = (int)v;
     if (nv.power && nv.power(d, &v) == 0)
         out->power_w = (int)((v + 500) / 1000);
+    if (nv.pl_get && nv.pl_get(d, &v) == 0)
+        out->power_limit_w = (int)((v + 500) / 1000);
     if (nv.fan && nv.fan(d, &v) == 0)          // fails on fanless/passive cards
         out->fan_pct = (int)v;
     if (nv.clock && nv.clock(d, 1 /* NVML_CLOCK_SM */, &v) == 0)
@@ -133,7 +136,25 @@ static const char *pl_error(nvmlReturn_t r)
     }
 }
 
+static int pl_set(int device, int pct, char *msg, int len);
+
 extern "C" int gpu_power_limit_set(int device, int pct, char *msg, int len)
+{
+    const int r = pl_set(device, pct, msg, len);
+    if (device >= 0 && device < DGB_MAX_GPUS) {
+        std::lock_guard<std::mutex> lk(g_pl_lock);
+        snprintf(g_pl_err[device], sizeof(g_pl_err[device]), "%s", r ? msg : "");
+    }
+    return r;
+}
+
+extern "C" const char *gpu_power_limit_error(int device)
+{
+    if (device < 0 || device >= DGB_MAX_GPUS || !g_pl_err[device][0]) return NULL;
+    return g_pl_err[device];
+}
+
+static int pl_set(int device, int pct, char *msg, int len)
 {
     if (len > 0) msg[0] = 0;
     std::call_once(g_once, nvml_load);
@@ -199,11 +220,13 @@ extern "C" int gpu_power_limit_set(int device, int pct, char *msg, int len)
 
 extern "C" int gpu_power_limit_restore(void) { return 0; }
 
+extern "C" const char *gpu_power_limit_error(int device) { (void)device; return NULL; }
+
 extern "C" int gpu_sensors_read(int device, GpuSensors *out)
 {
     (void)device;
     memset(out, 0, sizeof(*out));
-    out->temp_c = out->power_w = out->fan_pct = out->sm_mhz = out->util_pct = -1;
+    out->temp_c = out->power_w = out->fan_pct = out->sm_mhz = out->util_pct = out->power_limit_w = -1;
     return -1;
 }
 

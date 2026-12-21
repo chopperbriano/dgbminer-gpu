@@ -359,6 +359,13 @@ static void json_summary(char *out, size_t outlen)
 		// Efficiency, the number home miners compare cards by.
 		if (s.power_w > 0)
 			JAPPEND(",\"hash_per_watt\":%.2f", hr[i] / s.power_w);
+		// The limit in force, and why --power-limit could not set it.
+		JAPPEND(",\"power_limit\":%d", s.power_limit_w);
+		const char *pl_err = gpu_power_limit_error(dev);
+		if (pl_err) {
+			JAPPEND(",\"power_limit_error\":");
+			p = json_str(p, end, pl_err);
+		}
 		JAPPEND("}");
 	}
 	JAPPEND("]}");

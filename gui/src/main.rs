@@ -127,6 +127,8 @@ struct Inner {
 struct App {
     inner: Mutex<Inner>,
     token: String,
+    // Running as administrator: needed for the power limit.
+    elevated: bool,
     settings_path: PathBuf,
     job: job::Job,
 }
@@ -491,6 +493,7 @@ struct StateOut {
     algos: [&'static str; 5],
     default_pools: [(&'static str, &'static str); 5],
     settings_file: String,
+    elevated: bool,
 }
 
 fn status(g: &Inner) -> Status {
@@ -527,7 +530,103 @@ fn get_state(app: State<'_, Arc<App>>) -> Result<StateOut, String> {
         algos: ALGOS,
         default_pools: DEFAULT_POOLS,
         settings_file: app.settings_path.display().to_string(),
+        elevated: app.elevated,
     })
+}
+
+// Windows lets only an administrator change a GPU's power limit.
+#[cfg(windows)]
+fn is_elevated() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut tok: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) == 0 {
+            return false;
+        }
+        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut n = 0u32;
+        let ok = GetTokenInformation(
+            tok,
+            TokenElevation,
+            &mut e as *mut TOKEN_ELEVATION as *mut core::ffi::c_void,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut n,
+        );
+        CloseHandle(tok);
+        ok != 0 && e.TokenIsElevated != 0
+    }
+}
+
+#[cfg(not(windows))]
+fn is_elevated() -> bool {
+    false
+}
+
+// Start this app again as administrator (Windows asks first), then close
+// this copy. A running miner is stopped first, so the two never share the
+// GPUs, and the new copy starts mining again (--start). If the prompt is
+// refused, the miner is started again here.
+#[tauri::command(async)]
+fn restart_as_admin(handle: tauri::AppHandle, app: State<'_, Arc<App>>) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let was_mining = {
+        let mut g = app.lock();
+        let w = g.want;
+        if w {
+            gui_log(&mut g, "restarting the app as administrator");
+            g.want = false;
+            kill(&mut g, &app.token);
+        }
+        w
+    };
+    match run_as_admin(&exe, if was_mining { "--start" } else { "" }) {
+        Ok(()) => {
+            handle.exit(0);
+            Ok(())
+        }
+        Err(e) => {
+            if was_mining {
+                let mut g = app.lock();
+                g.backoff = 0;
+                match spawn(&app, &mut g) {
+                    Ok(()) => g.want = true,
+                    Err(e2) => {
+                        gui_log(&mut g, &e2);
+                        g.error = Some(e2);
+                    }
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn run_as_admin(exe: &Path, args: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let verb = wide("runas".as_ref());
+    let file = wide(exe.as_os_str());
+    let params = wide(args.as_ref());
+    let r = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), params.as_ptr(),
+                      std::ptr::null(), SW_SHOWNORMAL)
+    };
+    // > 32 is success; the user refusing the Windows prompt gives 5 (access denied)
+    if r as isize > 32 {
+        Ok(())
+    } else {
+        Err("Windows did not start the app as administrator (the prompt was refused)".into())
+    }
+}
+
+#[cfg(not(windows))]
+fn run_as_admin(_exe: &Path, _args: &str) -> Result<(), String> {
+    Err("only on Windows".into())
 }
 
 // The settings the miner is started with (all but the app's own options).
@@ -803,7 +902,8 @@ fn main() {
             let dir = app.path().app_config_dir()?;
             let settings_path = dir.join("settings.json");
             let settings = load_settings(&settings_path);
-            let autostart = settings.autostart;
+            // --start: restarted as administrator while mining (restart_as_admin)
+            let autostart = settings.autostart || std::env::args().any(|a| a == "--start");
             let state = Arc::new(App {
                 inner: Mutex::new(Inner {
                     settings,
@@ -821,6 +921,7 @@ fn main() {
                     attached: None,
                 }),
                 token: session_token(),
+                elevated: is_elevated(),
                 settings_path,
                 job: job::Job::new(),
             });
@@ -839,7 +940,7 @@ fn main() {
             fit_window(app);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, start, stop, log_since, api, open_url])
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, start, stop, log_since, api, open_url, restart_as_admin])
         .build(tauri::generate_context!())
         .expect("error while building the GUI")
         .run(|handle, event| {

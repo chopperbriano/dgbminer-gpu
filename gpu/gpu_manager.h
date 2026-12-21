@@ -80,6 +80,7 @@ typedef struct {
     int sm_mhz;    // current SM clock, MHz
     int util_pct;  // time a kernel was running over the driver's last sample, %
     int throttle;  // GPU_THROTTLE_* bits: why the clock is below its maximum
+    int power_limit_w; // board power limit in force, W
 } GpuSensors;
 #define GPU_THROTTLE_POWER   1   // power limit (software or hardware brake)
 #define GPU_THROTTLE_THERMAL 2   // temperature (software or hardware)
@@ -91,6 +92,9 @@ int gpu_sensors_read(int device, GpuSensors *out);
 // unless the limit is already there. Writes a line for the log to msg.
 // Returns 0 when the limit is in place, -1 otherwise (mining goes on).
 int gpu_power_limit_set(int device, int pct, char *msg, int len);
+// Why --power-limit could not be set on device, or NULL if it was set or
+// not asked for. Stays until a later gpu_power_limit_set succeeds.
+const char *gpu_power_limit_error(int device);
 // Put back every limit gpu_power_limit_set changed. Returns how many.
 int gpu_power_limit_restore(void);
 
