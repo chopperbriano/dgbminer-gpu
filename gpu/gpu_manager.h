@@ -98,6 +98,10 @@ const char *gpu_power_limit_error(int device);
 // 1 if device drives a display (a monitor is set up on it), 0 if not, -1 if
 // NVML cannot tell.
 int gpu_display_active(int device);
+// NVIDIA driver version, e.g. "581.15" ("" and -1 if NVML is missing).
+int gpu_driver_version(char *out, int len);
+// device's default power limit and the range it allows, in W (-1 if unknown).
+int gpu_power_range(int device, int *def_w, int *min_w, int *max_w);
 // Put back every limit gpu_power_limit_set changed. Returns how many.
 int gpu_power_limit_restore(void);
 

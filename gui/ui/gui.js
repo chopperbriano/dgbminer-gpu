@@ -37,6 +37,19 @@ const CSS = `
 .power { display: flex; align-items: center; gap: 12px; }
 .power input { flex: 1; }
 .power-out { min-width: 3.5em; font-variant-numeric: tabular-nums; }
+.power label.inline { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.gpu-pick { grid-column: auto; }
+.gpu-note { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.gpu-note .hint { margin: 0; }
+.linkish { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-decoration: underline; }
+.adv-note { grid-column: 1 / -1; margin: 0 0 4px; }
+dialog.dlg { max-width: 540px; border: 1px solid var(--border); border-radius: 10px; padding: 20px 22px;
+             background: var(--surface-1); color: var(--text-primary); }
+dialog.dlg::backdrop { background: rgba(0, 0, 0, .45); }
+dialog.dlg h2 { font-size: 16px; margin: 0 0 10px; }
+dialog.dlg p, dialog.dlg li { line-height: 1.45; }
+dialog.dlg ul { padding-left: 20px; }
+dialog.dlg .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 .hint.admin { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .hint { grid-column: 2; margin-top: -4px; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .hint.err, .hint .err { color: var(--critical); }
@@ -82,15 +95,18 @@ const FIELDS = [
   ["address", "Wallet", "Your DigiByte address. Add .name to name this rig, e.g. dgb1q….rig1", "text", "Mining"],
   ["pools", "Pool", "Filled in with the DigiHash pool (digihash.digibyte.io) for the chosen algorithm, and kept on that algorithm's port when you change it. DigiHash keeps a 10% pool fee (odo 9.5%); this miner takes no fee. Or your own host:port or stratum+ssl://host:port (left as typed); backups after commas.", "text", "Mining"],
   ["password", "Pool password", "Usually leave empty (sends x).", "text", "Mining"],
-  ["devices", "GPUs", "Empty = all GPUs. Or device numbers, e.g. 0,2", "text", "GPUs"],
-  ["intensity", "Intensity", "Empty = auto (recommended). Or N, or one N per GPU.", "text", "GPUs"],
-  ["power_limit", "Power limit", "Each GPU's power limit, as % of the card's default (100% = default). Off leaves it as it is. Windows lets only an administrator change it. The cards' own limits are put back when the miner stops.", "power", "GPUs"],
+  ["devices", "GPUs", "The cards that mine. All of them unless you untick some.", "gpus", "GPUs"],
+  ["power_limit", "Power limit", "Less power, heat and fan noise for a little less hashrate; 85-90% is a good start. Windows lets only an administrator change it. The cards' own limits come back when the miner stops.", "power", "GPUs"],
+  ["smooth_desktop", "Desktop", "The card that runs your monitor works in shorter bursts, so windows stay smooth while it mines. Costs a little hashrate on that card.", "check", "GPUs"],
+  ["intensity", "Intensity", "Empty = auto (recommended). Or N (8-26), or one N per GPU. Too high can make the desktop lag or a card fail.", "text", "Advanced"],
   ["api_port", "API port", "Local port for the dashboard; change it to run two miners.", "number", "Advanced"],
   ["extra_args", "Extra options", "Passed to the miner as is, e.g. --testnet", "text", "Advanced"],
   ["miner_path", "Miner program", null, "text", "Advanced"],
 ];
 
 let state = null, form = {}, logSeq = 0, lastRunning = false, minerHint = null, view = "dash";
+let gpuInfo = null;   // miner --list-gpus: { driver, gpus: [{ device, name, sm, power_default_w, ... }] }
+const sn = n => typeof shortName === "function" ? shortName(n) : n;
 const $g = {};
 const byId = id => document.getElementById(id);
 
@@ -130,20 +146,35 @@ function build() {
       group = g;
       if (g === "Advanced") {
         adv = el("div", { class: "form" });
+        adv.append(el("div", { class: "hint adv-note", text: "Change these only if you know why. \"Restore defaults\" below puts them back." }));
         grid.append(el("details", {}, el("summary", { text: "Advanced" }), adv));
       } else grid.append(el("h3", { text: g }));
     }
     const box = adv || grid;
     const id = "gui_" + key;
     const input = kind === "select" ? el("select", { id })
-      : kind === "power" ? el("input", { id, type: "range", min: "0", max: "100", step: "1" })
-      : el("input", { id, type: kind, spellcheck: "false", ...(kind === "number" ? { min: "1024", max: "65535" } : {}) });
+      : kind === "power" ? el("input", { id, type: "range", min: "50", max: "100", step: "5" })
+      : kind === "check" ? el("input", { id, type: "checkbox" })
+      : el("input", { id, type: kind === "gpus" ? "text" : kind, spellcheck: "false", ...(kind === "number" ? { min: "1024", max: "65535" } : {}) });
     form[key] = input;
-    if (kind === "power") {
-      // slider 0-100: 0 is Off (the miner leaves the limit alone)
+    if (kind === "gpus") {
+      // a tick box per card once the miner has listed them; the text box
+      // (device numbers) is the fallback when it could not
+      $g.gpuPick = el("div", { class: "checks gpu-pick", hidden: true });
+      $g.gpuNote = el("div", { class: "gpu-note", hidden: true });
+      box.append(el("label", { for: id, text: label }), el("div", {}, $g.gpuPick, input, $g.gpuNote));
+    } else if (kind === "check") {
+      box.append(el("label", { for: id, text: label }),
+        el("div", { class: "checks" }, el("label", {}, input, "Keep the desktop smooth (recommended)")));
+    } else if (kind === "power") {
+      // Off, or 50-100% of each card's default: lower is rarely worth it
+      $g.powerOn = el("input", { type: "checkbox", id: "gui_power_on", onchange: showPower });
       $g.powerOut = el("output", { for: id, class: "power-out" });
+      $g.powerWatts = el("div", { class: "hint" });
       input.oninput = showPower;
-      box.append(el("label", { for: id, text: label }), el("div", { class: "power" }, input, $g.powerOut));
+      box.append(el("label", { for: id, text: label }),
+        el("div", { class: "power" }, el("label", { class: "inline" }, $g.powerOn, "Limit"), input, $g.powerOut));
+      box.append($g.powerWatts);
       // shown when a limit is chosen but the app is not running as administrator
       $g.powerAdmin = el("div", { class: "hint admin", hidden: true },
         el("span", { class: "err", text: "The app is not running as administrator, so the miner cannot set this limit. " }),
@@ -151,9 +182,13 @@ function build() {
     } else
       box.append(el("label", { for: id, text: label }), input);
     if (key === "miner_path") { minerHint = el("div", { class: "hint" }); box.append(minerHint); }
-    else if (hint) box.append(el("div", { class: "hint", text: hint }));
+    else if (hint) {
+      const h = el("div", { class: "hint", text: hint });
+      if (kind === "gpus") $g.gpuHint = h;
+      box.append(h);
+    }
     if (kind === "power") box.append($g.powerAdmin);
-    if (key === "intensity") {
+    if (key === "smooth_desktop") {
       // app options sit with the GPU group, before Advanced
       form.autostart = el("input", { type: "checkbox", id: "gui_autostart" });
       form.restart = el("input", { type: "checkbox", id: "gui_restart" });
@@ -166,7 +201,13 @@ function build() {
   $g.formMsg = el("span", { role: "status" });
   $g.file = el("div", { class: "hint" });
   grid.append(el("span"), el("div", { class: "actions" },
-    $g.saveRun, el("button", { type: "button", text: "Save", onclick: () => save(false) }), $g.formMsg), $g.file);
+    $g.saveRun, el("button", { type: "button", text: "Save", onclick: () => save(false) }),
+    el("button", { type: "button", text: "Restore defaults", onclick: restoreDefaults }), $g.formMsg), $g.file);
+
+  // dialogs: the driver note for older cards, and confirmations
+  $g.dlg = el("dialog", { class: "dlg" });
+  // inside .viz-root, which carries the theme (colours, font, dark mode)
+  (document.querySelector(".viz-root") || document.body).append($g.dlg);
   $g.settings = el("div", { id: "view-settings", role: "tabpanel", hidden: true },
     el("section", { class: "card view-pad" }, grid));
 
@@ -206,7 +247,13 @@ function fillForm() {
   if (!state) return;
   const s = state.settings;
   form.algo.replaceChildren(...state.algos.map(a => el("option", { value: a, text: a })));
-  for (const [key] of FIELDS) form[key].value = s[key] ?? "";
+  for (const [key, , , kind] of FIELDS) {
+    if (kind === "check") form[key].checked = !!s[key];
+    else if (kind !== "power") form[key].value = s[key] ?? "";
+  }
+  $g.powerOn.checked = s.power_limit > 0;
+  form.power_limit.value = s.power_limit > 0 ? Math.max(50, s.power_limit) : 90;
+  renderGpuPick();
   form.algo.onchange = onAlgoChange;
   form.pools.onchange = onPoolChange;
   form.autostart.checked = !!s.autostart;
@@ -248,10 +295,125 @@ function onPoolChange() {
   form.pools.value = poolFor(form.algo.value, form.pools.value);
 }
 
+// The GPUs the form has chosen (all listed ones when the box is empty).
+function chosenGpus() {
+  const all = (gpuInfo && gpuInfo.gpus) || [];
+  const t = form.devices.value.trim();
+  if (!t) return all;
+  const ids = t.split(",").map(Number);
+  return all.filter(g => ids.includes(g.device));
+}
+
 function showPower() {
-  const v = Number(form.power_limit.value) || 0;
-  $g.powerOut.textContent = v ? v + "%" : "Off";
-  $g.powerAdmin.hidden = !v || !state || state.elevated;
+  const on = $g.powerOn.checked, v = Number(form.power_limit.value) || 90;
+  form.power_limit.disabled = !on;
+  $g.powerOut.textContent = on ? v + "%" : "Off";
+  // watts per card model, from the card's own default and minimum
+  const seen = new Map();
+  for (const g of chosenGpus())
+    if (g.power_default_w > 0 && !seen.has(g.name)) {
+      const w = Math.max(g.power_min_w > 0 ? g.power_min_w : 0, Math.round(g.power_default_w * v / 100));
+      seen.set(g.name, on ? `about ${w} W per ${sn(g.name)} (default ${g.power_default_w} W)`
+                          : `${sn(g.name)}: default ${g.power_default_w} W`);
+    }
+  $g.powerWatts.textContent = [...seen.values()].join(" · ") ||
+    (on ? "Each card's limit becomes this share of its default." : "The cards keep their own limit.");
+  $g.powerAdmin.hidden = !on || !state || state.elevated;
+}
+
+function renderGpuPick() {
+  const list = (gpuInfo && gpuInfo.gpus) || [];
+  const text = form.devices;
+  if (!list.length) {
+    $g.gpuPick.hidden = true; text.hidden = false;
+    $g.gpuHint.textContent = "Empty = all GPUs. Or card numbers, e.g. 0,2";
+    return;
+  }
+  $g.gpuPick.hidden = false; text.hidden = true;
+  $g.gpuHint.textContent = "The cards that mine. All of them unless you untick some.";
+  const t = text.value.trim(), ids = t ? t.split(",").map(Number) : null;
+  $g.gpuPick.replaceChildren(...list.map(g => {
+    const cb = el("input", { type: "checkbox", onchange: syncDevices });
+    cb.checked = !ids || ids.includes(g.device);
+    cb.dataset.dev = String(g.device);
+    return el("label", {}, cb, `GPU ${g.device} · ${sn(g.name)}${g.display ? " (monitor)" : ""}`);
+  }));
+  const old = legacyGpus();
+  $g.gpuNote.hidden = !old.length;
+  if (old.length)
+    $g.gpuNote.replaceChildren(el("span", { class: "hint", text: "Older card: stay on the NVIDIA 580 driver series. " }),
+      el("button", { type: "button", class: "linkish", text: "Why?", onclick: () => driverNote(true) }));
+}
+
+function syncDevices() {
+  const cbs = [...$g.gpuPick.querySelectorAll("input")];
+  const on = cbs.filter(c => c.checked).map(c => c.dataset.dev);
+  form.devices.value = on.length === cbs.length ? "" : on.join(",");
+  if (!on.length) formMsg("Tick at least one GPU.", false);
+  else $g.formMsg.textContent = "";
+  showPower();
+}
+
+function noGpuTicked() {
+  return !$g.gpuPick.hidden && ![...$g.gpuPick.querySelectorAll("input")].some(c => c.checked);
+}
+
+// --- dialogs ---
+function dialog(title, body, buttons) {
+  const d = $g.dlg;
+  d.replaceChildren(el("h2", { text: title }), ...body,
+    el("div", { class: "actions" }, ...buttons.map(([text, cls, fn]) =>
+      el("button", { type: "button", class: cls || "", text, onclick: () => { d.close(); if (fn) fn(); } }))));
+  d.showModal();
+}
+
+// GTX 900 / GTX 10 / Titan V (sm 5.x-7.0): NVIDIA's 580 series is their last driver.
+function legacyGpus() { return ((gpuInfo && gpuInfo.gpus) || []).filter(g => g.sm > 0 && g.sm <= 70); }
+
+function driverNote(force) {
+  const old = legacyGpus();
+  if (!old.length || !state || (state.settings.driver_note_seen && !force)) return;
+  const names = [...new Set(old.map(g => sn(g.name)))].join(", ");
+  const drv = (gpuInfo && gpuInfo.driver) || "", major = parseInt(drv, 10) || 0;
+  const mine = !major ? "The app could not read your driver version."
+    : major >= 580 ? `Your driver is ${drv}: good, keep it.`
+    : `Your driver is ${drv}. Install the newest 580.xx driver from nvidia.com (Drivers, then choose your card); older drivers mine odo more slowly.`;
+  dialog("About your NVIDIA driver", [
+    el("p", { text: `NVIDIA's 580 driver series is the last one that supports ${names}. That is the same for every GTX 900 and GTX 10 card and the Titan V.` }),
+    el("ul", {},
+      el("li", { text: "Stay on a 580.xx driver. Drivers from 590 on no longer support this card: after such an update Windows no longer finds it for mining." }),
+      el("li", { text: "If Windows Update or the NVIDIA app offers a newer driver, skip it." }),
+      el("li", { text: mine }))
+  ], [
+    ["Don't show again", "", () => {
+      const s = { ...state.settings, driver_note_seen: true };
+      invoke("save_settings", { settings: s }).then(() => { state.settings.driver_note_seen = true; }).catch(() => {});
+    }],
+    ["OK", "primary", null],
+  ]);
+}
+
+// Back to the defaults for everything but the wallet, pool and algorithm.
+function restoreDefaults() {
+  dialog("Restore defaults?", [
+    el("p", { text: "GPUs, power limit, desktop and Advanced settings go back to their defaults. Your wallet, pool and algorithm stay as they are. Nothing is saved until you press Save." })
+  ], [
+    ["Cancel", "", null],
+    ["Restore defaults", "primary", () => {
+      form.devices.value = "";
+      $g.powerOn.checked = false;
+      form.power_limit.value = 90;
+      form.smooth_desktop.checked = true;
+      form.intensity.value = "";
+      form.api_port.value = 4048;
+      form.extra_args.value = "";
+      form.miner_path.value = "";
+      form.restart.checked = true;
+      renderGpuPick();
+      showPower();
+      formMsg("Defaults restored. Press Save to keep them.", true);
+    }],
+  ]);
 }
 
 function adminButton() {
@@ -266,7 +428,11 @@ async function restartAsAdmin() {
 function readForm() {
   const s = {};
   for (const [key, , , kind] of FIELDS)
-    s[key] = kind === "number" || kind === "power" ? Number(form[key].value) || 0 : form[key].value.trim();
+    s[key] = kind === "check" ? form[key].checked
+      : kind === "power" ? ($g.powerOn.checked ? Number(form[key].value) || 90 : 0)
+      : kind === "number" ? Number(form[key].value) || 0
+      : form[key].value.trim();
+  s.driver_note_seen = !!(state && state.settings.driver_note_seen);
   s.autostart = form.autostart.checked;
   s.restart = form.restart.checked;
   return s;
@@ -284,6 +450,7 @@ async function restartWith(settings) {
 }
 
 async function save(andRun) {
+  if (noGpuTicked()) { formMsg("Tick at least one GPU.", false); return; }
   try {
     if (andRun) {
       await restartWith(readForm());
@@ -373,7 +540,7 @@ function renderStatus() {
       adminButton());
     $g.adminBanner.hidden = false;
   } else $g.adminBanner.hidden = true;
-  if ($g.powerAdmin) $g.powerAdmin.hidden = !(Number(form.power_limit.value) || 0) || state.elevated;
+  if ($g.powerAdmin) $g.powerAdmin.hidden = !$g.powerOn.checked || state.elevated;
 
   const m = st.miner;
   if (minerHint) {
@@ -414,6 +581,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   await poll();
   const s = state && state.settings;
   if (s && (!s.address || !s.pools)) show("settings");
+  // the cards, driver and power ranges (a few seconds: the miner starts CUDA)
+  invoke("gpu_info").then(v => {
+    gpuInfo = v;
+    renderGpuPick();
+    showPower();
+    driverNote(false);
+  }).catch(() => {});
   setInterval(poll, 1000);
   setInterval(pollLog, 1000);
 });

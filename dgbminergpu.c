@@ -2678,6 +2678,19 @@ void dgb_selftest_mark(const char *step)
 	st_since = GetTickCount64();
 }
 
+// A JSON string to stdout (--list-gpus).
+static void json_print_str(const char *s)
+{
+	putchar('"');
+	for (; s && *s; s++) {
+		const unsigned char c = (unsigned char)*s;
+		if (c == '"' || c == '\\') printf("\\%c", c);
+		else if (c < 0x20) printf("\\u%04x", c);
+		else putchar(c);
+	}
+	putchar('"');
+}
+
 void parse_arg(int key, char *arg )
 {
 	char *p;
@@ -2755,6 +2768,37 @@ void parse_arg(int key, char *arg )
 	case 1111: // no-api
 		opt_no_api = TRUE;
 		break;
+#ifdef USE_CUDA
+	case 1114: { // --list-gpus: one JSON line for the desktop app, then exit
+		extern void gpu_cuda_versions(int *driver, int *runtime);
+		char drv[64] = "", name[128];
+		int cd = 0, rt = 0;
+		gpu_driver_version(drv, sizeof(drv));
+		gpu_cuda_versions(&cd, &rt);
+		const int ngpu = gpu_is_disabled() ? 0 : gpu_active_count();
+		printf("{\"driver\":");
+		json_print_str(drv);
+		printf(",\"cuda_driver\":%d,\"error\":", cd);
+		json_print_str(gpu_enumerate_error());
+		printf(",\"gpus\":[");
+		for (int k = 0; k < ngpu; k++) {
+			int smaj = 0, smin = 0, mem = 0, def = -1, lo = -1, hi = -1;
+			name[0] = 0;
+			gpu_get_info(k, name, sizeof(name), &smaj, &smin, &mem);
+			const int dev = gpu_device_for_thread(k);
+			gpu_power_range(dev, &def, &lo, &hi);
+			printf("%s{\"device\":%d,\"name\":", k ? "," : "", dev);
+			json_print_str(name);
+			printf(",\"sm\":%d,\"memory_mb\":%d,\"display\":%s,"
+			       "\"power_default_w\":%d,\"power_min_w\":%d,\"power_max_w\":%d}",
+			       smaj * 10 + smin, mem, gpu_display_active(dev) == 1 ? "true" : "false",
+			       def, lo, hi);
+		}
+		printf("]}\n");
+		fflush(stdout);
+		exit(0);
+	}
+#endif
 	case 1113: // power-limit
 		v = atoi(arg);
 		if (v < 1 || v > 100) {

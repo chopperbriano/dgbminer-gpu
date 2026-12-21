@@ -290,8 +290,23 @@ needed) and talks only to the miner's own API.
   algorithm moves a DigiHash pool to that algorithm's port, and typing a
   DigiHash port picks its algorithm. Any other pool is kept exactly as
   typed. The app applies the same rule when it saves.
-- **Power limit** (Settings, GPUs): a slider from Off to 100% of each card's
-  default power limit. Off leaves the cards' limits as they are. Windows
+- **GPUs** (Settings): a tick box per card, by name ("GPU 0 · RTX 4090
+  (monitor)"). The app asks the miner for the list (`--list-gpus`) when it
+  opens; if that fails, a text box takes card numbers instead.
+- **Desktop** (Settings): "Keep the desktop smooth" (on by default) gives
+  the card that runs your monitor short batches; untick it for a little
+  more hashrate on that card.
+- **Older cards** (GTX 900 / GTX 10 / Titan V): the app shows a one-time
+  note: NVIDIA's 580 driver series is their last, so stay on 580.xx and
+  skip newer drivers that Windows Update or the NVIDIA app offers; it also
+  says whether the installed driver is fine. "Why?" under GPUs shows it
+  again.
+- **Restore defaults** puts GPUs, power limit, desktop and Advanced back
+  (wallet, pool and algorithm stay); nothing is saved until you press Save.
+  Intensity, API port and extra options are under Advanced.
+- **Power limit** (Settings, GPUs): tick "Limit" and pick 50-100% of each
+  card's default power limit; the watts for each card model are shown under
+  the slider. Unticked leaves the cards' limits as they are. Windows
   lets only an administrator change it: when the app is not running as
   administrator, Settings and the Dashboard say so and offer **Restart as
   administrator** (Windows asks to confirm; mining stops for a moment and

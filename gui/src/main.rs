@@ -80,11 +80,16 @@ struct Settings {
     devices: String,
     intensity: String,
     power_limit: u32, // % of each GPU's default power limit; 0 = leave it as it is
+    // Shorter batches on the GPU that drives the monitor (the miner's
+    // default); off = DGB_DISPLAY_BATCH_MS=60, the same as the other GPUs.
+    smooth_desktop: bool,
     api_port: u16,
     extra_args: String,
     miner_path: String,
     autostart: bool,
     restart: bool,
+    // The one-time driver note for GTX 900/10 / Titan V cards was dismissed.
+    driver_note_seen: bool,
 }
 
 impl Default for Settings {
@@ -97,11 +102,13 @@ impl Default for Settings {
             devices: String::new(),
             intensity: String::new(),
             power_limit: 0,
+            smooth_desktop: true,
             api_port: 4048,
             extra_args: String::new(),
             miner_path: String::new(),
             autostart: false,
             restart: true,
+            driver_note_seen: false,
         }
     }
 }
@@ -129,6 +136,8 @@ struct App {
     token: String,
     // Running as administrator: needed for the power limit.
     elevated: bool,
+    // `miner --list-gpus`, run once: cards, driver, power ranges.
+    gpus: Mutex<Option<serde_json::Value>>,
     settings_path: PathBuf,
     job: job::Job,
 }
@@ -377,6 +386,9 @@ fn spawn(app: &Arc<App>, g: &mut Inner) -> Result<(), String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    if !s.smooth_desktop {
+        cmd.env("DGB_DISPLAY_BATCH_MS", "60");
+    }
     let mut child = cmd.spawn().map_err(|e| format!("can't start {}: {e}", exe.display()))?;
     app.job.add(&child);
     if let Some(o) = child.stdout.take() {
@@ -534,6 +546,60 @@ fn get_state(app: State<'_, Arc<App>>) -> Result<StateOut, String> {
     })
 }
 
+// The GPUs, the driver version and each card's power range, from
+// `dgbminer-gpu --list-gpus` (run once, then cached): the Settings page
+// lists the cards by name, shows watts for the power limit, and the driver
+// note for GTX 900/10 / Titan V cards comes from it.
+#[tauri::command(async)]
+fn gpu_info(app: State<'_, Arc<App>>) -> Result<serde_json::Value, String> {
+    if let Some(v) = app.gpus.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok(v);
+    }
+    let exe = {
+        let g = app.lock();
+        find_miner(&g.settings)?
+    };
+    let mut cmd = Command::new(&exe);
+    cmd.arg("--list-gpus").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("can't start {}: {e}", exe.display()))?;
+    // read on a thread, so a full pipe can never stall the miner
+    let reader = child.stdout.take().map(|mut o| {
+        std::thread::spawn(move || {
+            let mut out = String::new();
+            let _ = o.read_to_string(&mut out);
+            out
+        })
+    });
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("the miner did not list the GPUs within 30 s".into());
+            }
+        }
+    }
+    let out = reader.and_then(|t| t.join().ok()).unwrap_or_default();
+    // Startup log lines come first; the JSON is the line starting {"driver"
+    let line = out
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("{\"driver\""))
+        .ok_or("this miner cannot list GPUs (update dgbminer-gpu.exe)")?;
+    let v: serde_json::Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    *app.gpus.lock().unwrap_or_else(|e| e.into_inner()) = Some(v.clone());
+    Ok(v)
+}
+
 // Windows lets only an administrator change a GPU's power limit.
 #[cfg(windows)]
 fn is_elevated() -> bool {
@@ -634,6 +700,7 @@ fn same_run(a: &Settings, b: &Settings) -> bool {
     let mut b = b.clone();
     b.autostart = a.autostart;
     b.restart = a.restart;
+    b.driver_note_seen = a.driver_note_seen;
     *a == b
 }
 
@@ -922,6 +989,7 @@ fn main() {
                 }),
                 token: session_token(),
                 elevated: is_elevated(),
+                gpus: Mutex::new(None),
                 settings_path,
                 job: job::Job::new(),
             });
@@ -940,7 +1008,7 @@ fn main() {
             fit_window(app);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, start, stop, log_since, api, open_url, restart_as_admin])
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, start, stop, log_since, api, open_url, restart_as_admin, gpu_info])
         .build(tauri::generate_context!())
         .expect("error while building the GUI")
         .run(|handle, event| {

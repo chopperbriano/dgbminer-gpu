@@ -30,6 +30,7 @@ typedef nvmlReturn_t (*pfn_util)(nvmlDevice_t, nvmlUtilization_t *);
 typedef nvmlReturn_t (*pfn_u64)(nvmlDevice_t, unsigned long long *);
 typedef nvmlReturn_t (*pfn_uint2)(nvmlDevice_t, unsigned int *, unsigned int *);
 typedef nvmlReturn_t (*pfn_set)(nvmlDevice_t, unsigned int);
+typedef nvmlReturn_t (*pfn_str)(char *, unsigned int);
 
 static struct {
     pfn_init   init;
@@ -45,6 +46,7 @@ static struct {
     pfn_uint2  pl_range;      // nvmlDeviceGetPowerManagementLimitConstraints (mW)
     pfn_set    pl_set;        // nvmlDeviceSetPowerManagementLimit (mW; administrator)
     pfn_uint   display;       // nvmlDeviceGetDisplayActive (1 = a display is set up on it)
+    pfn_str    driver;        // nvmlSystemGetDriverVersion ("581.15")
 } nv;
 
 static std::once_flag g_once;
@@ -80,6 +82,7 @@ static void nvml_load(void)
     nv.pl_range    = (pfn_uint2) GetProcAddress(h, "nvmlDeviceGetPowerManagementLimitConstraints");
     nv.pl_set      = (pfn_set)   GetProcAddress(h, "nvmlDeviceSetPowerManagementLimit");
     nv.display     = (pfn_uint)  GetProcAddress(h, "nvmlDeviceGetDisplayActive");
+    nv.driver      = (pfn_str)   GetProcAddress(h, "nvmlSystemGetDriverVersion");
     if (!nv.init || !nv.by_pci || nv.init() != 0) return;
 
     int n = 0;
@@ -135,6 +138,28 @@ extern "C" int gpu_display_active(int device)
     if (!g_ok || !nv.display || device < 0 || device >= DGB_MAX_GPUS || !g_have[device]) return -1;
     unsigned int v = 0;
     return nv.display(g_dev[device], &v) == 0 ? (v != 0) : -1;
+}
+
+extern "C" int gpu_driver_version(char *out, int len)
+{
+    if (len > 0) out[0] = 0;
+    std::call_once(g_once, nvml_load);
+    if (!g_ok || !nv.driver || len < 2) return -1;
+    return nv.driver(out, (unsigned)len) == 0 ? 0 : -1;
+}
+
+extern "C" int gpu_power_range(int device, int *def_w, int *min_w, int *max_w)
+{
+    *def_w = *min_w = *max_w = -1;
+    std::call_once(g_once, nvml_load);
+    if (!g_ok || device < 0 || device >= DGB_MAX_GPUS || !g_have[device]) return -1;
+    unsigned int d = 0, lo = 0, hi = 0;
+    if (nv.pl_default && nv.pl_default(g_dev[device], &d) == 0) *def_w = (int)((d + 500) / 1000);
+    if (nv.pl_range && nv.pl_range(g_dev[device], &lo, &hi) == 0) {
+        *min_w = (int)((lo + 500) / 1000);
+        *max_w = (int)((hi + 500) / 1000);
+    }
+    return *def_w > 0 ? 0 : -1;
 }
 
 static const char *pl_error(nvmlReturn_t r)
@@ -233,6 +258,15 @@ extern "C" int gpu_power_limit_restore(void) { return 0; }
 extern "C" const char *gpu_power_limit_error(int device) { (void)device; return NULL; }
 
 extern "C" int gpu_display_active(int device) { (void)device; return -1; }
+
+extern "C" int gpu_driver_version(char *out, int len) { if (len > 0) out[0] = 0; return -1; }
+
+extern "C" int gpu_power_range(int device, int *def_w, int *min_w, int *max_w)
+{
+    (void)device;
+    *def_w = *min_w = *max_w = -1;
+    return -1;
+}
 
 extern "C" int gpu_sensors_read(int device, GpuSensors *out)
 {

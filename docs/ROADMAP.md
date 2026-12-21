@@ -137,6 +137,13 @@ runs.
       Tested with the real miner (CPU mode, mock pool): autostart, restart
       after the miner was killed, miner gone after the GUI was killed,
       0 invalid shares.
+- [x] Settings for non-technical users: GPUs as tick boxes by name
+      (miner `--list-gpus`: cards, driver, power ranges, which drives the
+      monitor), power limit as "Limit" + 50-100% with watts per card model,
+      "Keep the desktop smooth" (display GPU batches), intensity moved to
+      Advanced, Restore defaults (keeps wallet, pool, algorithm). One-time
+      driver note for GTX 900/10 / Titan V (stay on R580). Checked on the
+      dev VM with a stand-in miner listing an RTX 4090 and a GTX 1080.
 - [ ] GUI installer (Tauri bundler / NSIS) shipping both exes; tray icon
       and "start with Windows".
 

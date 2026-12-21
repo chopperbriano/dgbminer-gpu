@@ -720,6 +720,7 @@ All options:\n\
       --log-file=FILE   also append the log to FILE (no colours, flushed per line)\n\
       --benchmark       offline hashrate test\n\
       --selftest        check every algo's GPU code against the CPU, then exit\n\
+      --list-gpus       print the GPUs, driver and power ranges as JSON, then exit\n\
       --dry-run         print pool, user and password, then exit\n\
       --time-limit=N    exit after N seconds\n\
   -s, --scantime=N      seconds per work unit before refreshing (default 5)\n\
@@ -788,6 +789,7 @@ static struct option const options[] = {
         { "log-file", 1, NULL, 1112 },
         { "paused", 0, NULL, 1110 },
         { "power-limit", 1, NULL, 1113 },
+        { "list-gpus", 0, NULL, 1114 },
         { "version", 0, NULL, 'V' },
         { 0, 0, 0, 0 }
 };
