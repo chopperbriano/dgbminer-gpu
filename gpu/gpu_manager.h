@@ -95,6 +95,9 @@ int gpu_power_limit_set(int device, int pct, char *msg, int len);
 // Why --power-limit could not be set on device, or NULL if it was set or
 // not asked for. Stays until a later gpu_power_limit_set succeeds.
 const char *gpu_power_limit_error(int device);
+// 1 if device drives a display (a monitor is set up on it), 0 if not, -1 if
+// NVML cannot tell.
+int gpu_display_active(int device);
 // Put back every limit gpu_power_limit_set changed. Returns how many.
 int gpu_power_limit_restore(void);
 

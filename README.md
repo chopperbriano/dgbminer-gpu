@@ -224,7 +224,12 @@ Every detected NVIDIA GPU gets its own mining thread and its own slice of the
 nonce space, so cards never duplicate work. Mixed models are fine: each GPU
 sizes its own batches automatically. GPU threads sleep while their
 kernel runs (blocking sync), so a multi-GPU rig does not burn one CPU core per
-card. Every 60 seconds the log prints each GPU's hashrate and the rig total. If
+card. The GPU that drives your monitor gets shorter batches (about 15 ms
+instead of 60, logged as "drives a display"), so the desktop stays responsive
+and windows can be moved and resized even on odo, whose batch is a single
+kernel; batches are queued one ahead, so this costs almost no hashrate
+(`DGB_DISPLAY_BATCH_MS=60` turns it off, `-i` sets fixed batches instead).
+Every 60 seconds the log prints each GPU's hashrate and the rig total. If
 one GPU fails (driver reset, unstable overclock, out of memory) it is reset and
 retried after 5 s, then 10, 20 ... up to 5 minutes while it keeps failing; the
 others keep mining, and the log says "recovered" when it is back.

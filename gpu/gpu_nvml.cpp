@@ -44,6 +44,7 @@ static struct {
     pfn_uint   pl_get;        // nvmlDeviceGetPowerManagementLimit (mW)
     pfn_uint2  pl_range;      // nvmlDeviceGetPowerManagementLimitConstraints (mW)
     pfn_set    pl_set;        // nvmlDeviceSetPowerManagementLimit (mW; administrator)
+    pfn_uint   display;       // nvmlDeviceGetDisplayActive (1 = a display is set up on it)
 } nv;
 
 static std::once_flag g_once;
@@ -78,6 +79,7 @@ static void nvml_load(void)
     nv.pl_get      = (pfn_uint)  GetProcAddress(h, "nvmlDeviceGetPowerManagementLimit");
     nv.pl_range    = (pfn_uint2) GetProcAddress(h, "nvmlDeviceGetPowerManagementLimitConstraints");
     nv.pl_set      = (pfn_set)   GetProcAddress(h, "nvmlDeviceSetPowerManagementLimit");
+    nv.display     = (pfn_uint)  GetProcAddress(h, "nvmlDeviceGetDisplayActive");
     if (!nv.init || !nv.by_pci || nv.init() != 0) return;
 
     int n = 0;
@@ -125,6 +127,14 @@ extern "C" int gpu_sensors_read(int device, GpuSensors *out)
         if ((r & 0x8ull) && !(r & (0x40ull | 0x80ull))) out->throttle |= GPU_THROTTLE_OTHER;
     }
     return 0;
+}
+
+extern "C" int gpu_display_active(int device)
+{
+    std::call_once(g_once, nvml_load);
+    if (!g_ok || !nv.display || device < 0 || device >= DGB_MAX_GPUS || !g_have[device]) return -1;
+    unsigned int v = 0;
+    return nv.display(g_dev[device], &v) == 0 ? (v != 0) : -1;
 }
 
 static const char *pl_error(nvmlReturn_t r)
@@ -221,6 +231,8 @@ extern "C" int gpu_power_limit_set(int device, int pct, char *msg, int len)
 extern "C" int gpu_power_limit_restore(void) { return 0; }
 
 extern "C" const char *gpu_power_limit_error(int device) { (void)device; return NULL; }
+
+extern "C" int gpu_display_active(int device) { (void)device; return -1; }
 
 extern "C" int gpu_sensors_read(int device, GpuSensors *out)
 {

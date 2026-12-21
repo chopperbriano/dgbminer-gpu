@@ -3234,6 +3234,29 @@ int gpu_intensity_for( int thr_id )
 // between half and all of the target. It also follows thermal throttling.
 // ---------------------------------------------------------------------------
 #define GPU_BATCH_TARGET_MS 60.0
+// On a GPU that drives a display, Windows can give the GPU to the desktop
+// only between kernels: a 60 ms odo kernel (one kernel per batch, where
+// qubit runs four short ones) leaves the desktop unable to redraw, so
+// windows cannot be resized. Batches are queued one ahead, so short ones
+// cost almost nothing. DGB_DISPLAY_BATCH_MS overrides (e.g. 60 = as others).
+#define GPU_BATCH_DISPLAY_MS 15.0
+static double gpu_batch_target[16];   // ms per launch; 0 = GPU_BATCH_TARGET_MS
+
+void gpu_batch_display_setup( int nthr )
+{
+   double ms = GPU_BATCH_DISPLAY_MS;
+   const char *e = getenv( "DGB_DISPLAY_BATCH_MS" );
+   if ( e && atof( e ) >= 1. && atof( e ) <= 1000. ) ms = atof( e );
+   if ( !gpu_batch_is_auto() ) return;   // --gpu-intensity: the user's batch
+   for ( int k = 0; k < nthr && k < 16; k++ )
+   {
+      const int dev = gpu_device_for_thread( k );
+      if ( gpu_display_active( dev ) != 1 || ms == GPU_BATCH_TARGET_MS ) continue;
+      gpu_batch_target[ k ] = ms;
+      applog( LOG_INFO, "GPU #%d drives a display: batches of ~%.0f ms so the desktop stays responsive",
+              dev, ms );
+   }
+}
 #define GPU_BATCH_START     (1u << 16)
 
 static uint32_t gpu_batch_cur[16];
@@ -3264,7 +3287,9 @@ void gpu_batch_record( int thr_id, uint32_t nonces, double ms, uint32_t hi )
    // Short tail launches (end of the nonce range) say little; skip them.
    if ( cur == 0 || nonces < cur / 2 || ms <= 0. ) return;
 
-   double ideal = (double)nonces * GPU_BATCH_TARGET_MS / ms;
+   const double target = gpu_batch_target[ thr_id ] > 0. ? gpu_batch_target[ thr_id ]
+                                                          : GPU_BATCH_TARGET_MS;
+   double ideal = (double)nonces * target / ms;
    uint32_t b = GPU_BATCH_START >> 8;     // floor, 256
    while ( b < hi && (double)b * 2. <= ideal ) b <<= 1;
    if ( b > cur * 4u && cur * 4u > cur ) b = cur * 4u;   // ramp at most 4x
@@ -4415,6 +4440,7 @@ int main(int argc, char *argv[])
            }
            applog(LOG_INFO, "GPU mode: %d worker thread(s), one per device"
                   " (%d available)", opt_n_threads, ngpu);
+           gpu_batch_display_setup(opt_n_threads);
            // Before the workers start, so their kernel timing sees the limit.
            for (int k = 0; opt_power_limit && k < opt_n_threads; k++) {
                const int dev = gpu_device_for_thread(k);
