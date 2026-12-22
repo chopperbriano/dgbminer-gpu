@@ -382,6 +382,10 @@ static void reset_status_region(void);
 static void paint_status_header(void);
 #endif
 
+#ifdef USE_CUDA
+static void power_limit_atexit(void) { gpu_power_limit_restore(); }
+#endif
+
 void proper_exit(int reason)
 {
    if (opt_debug) applog(LOG_INFO,"Program exit");
@@ -2771,7 +2775,7 @@ void parse_arg(int key, char *arg )
 #ifdef USE_CUDA
 	case 1114: { // --list-gpus: one JSON line for the desktop app, then exit
 		extern void gpu_cuda_versions(int *driver, int *runtime);
-		char drv[64] = "", name[128];
+		char drv[96] = "", name[128];   // NVML wants >= 80 for the version
 		int cd = 0, rt = 0;
 		gpu_driver_version(drv, sizeof(drv));
 		gpu_cuda_versions(&cd, &rt);
@@ -3558,6 +3562,12 @@ BOOL  WINAPI ConsoleHandler(DWORD dwType)
 		break;
 	case CTRL_BREAK_EVENT:
 		applog(LOG_INFO, "CTRL_BREAK_EVENT received, exiting");
+		proper_exit(0);
+		break;
+	case CTRL_CLOSE_EVENT:     // console window closed: Windows ends us in ~5 s
+	case CTRL_LOGOFF_EVENT:
+	case CTRL_SHUTDOWN_EVENT:
+		applog(LOG_INFO, "console closing, exiting");
 		proper_exit(0);
 		break;
 	default:
@@ -4485,15 +4495,6 @@ int main(int argc, char *argv[])
            applog(LOG_INFO, "GPU mode: %d worker thread(s), one per device"
                   " (%d available)", opt_n_threads, ngpu);
            gpu_batch_display_setup(opt_n_threads);
-           // Before the workers start, so their kernel timing sees the limit.
-           for (int k = 0; opt_power_limit && k < opt_n_threads; k++) {
-               const int dev = gpu_device_for_thread(k);
-               char m[200];
-               if (gpu_power_limit_set(dev, opt_power_limit, m, sizeof(m)) == 0)
-                   applog(LOG_INFO, "GPU #%d: %s", dev, m);
-               else
-                   applog(LOG_WARNING, "GPU #%d: %s", dev, m);
-           }
        }
    }
 #endif
@@ -4736,6 +4737,23 @@ int main(int argc, char *argv[])
          applog( LOG_INFO,"API listening to %s:%d", opt_api_allow,
                                                      opt_api_listen );
    }
+
+#ifdef USE_CUDA
+   // Power limit: after every check that can end the program early, just
+   // before the workers start (so their kernel timing sees it). atexit puts
+   // the cards' limits back on any exit()/return from here on as well.
+   if (opt_power_limit && !gpu_is_disabled()) {
+      atexit(power_limit_atexit);
+      for (int k = 0; k < opt_n_threads; k++) {
+         const int dev = gpu_device_for_thread(k);
+         char m[200];
+         if (gpu_power_limit_set(dev, opt_power_limit, m, sizeof(m)) == 0)
+            applog(LOG_INFO, "GPU #%d: %s", dev, m);
+         else
+            applog(LOG_WARNING, "GPU #%d: %s", dev, m);
+      }
+   }
+#endif
 
    // hold the stats lock while starting miner threads
    pthread_mutex_lock( &stats_lock );

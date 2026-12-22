@@ -13,6 +13,7 @@ const invoke = T.core.invoke;
 window.__dgbApp = true;   // the dashboard leaves the top-bar state to us
 
 const nativeFetch = window.fetch.bind(window);
+let plRefused = false;   // set from /1/summary: a card's power limit was not set
 window.fetch = async (input, init) => {
   init = init || {};
   const url = typeof input === "string" ? input : input.url;
@@ -20,6 +21,10 @@ window.fetch = async (input, init) => {
   const [status, body] = await invoke("api", {
     method: (init.method || "GET").toUpperCase(), path: url,
     body: typeof init.body === "string" ? init.body : null });
+  if (status === 200 && url.startsWith("/1/summary")) {
+    // did the miner fail to set a card's power limit? (the admin banner)
+    try { plRefused = (JSON.parse(body).gpus || []).some(g => g.power_limit_error); } catch (e) { /* keep */ }
+  }
   return new Response(body, { status, headers: { "Content-Type": "application/json" } });
 };
 
@@ -153,7 +158,7 @@ function build() {
     const box = adv || grid;
     const id = "gui_" + key;
     const input = kind === "select" ? el("select", { id })
-      : kind === "power" ? el("input", { id, type: "range", min: "50", max: "100", step: "5" })
+      : kind === "power" ? el("input", { id, type: "range", min: "50", max: "100", step: "1" })
       : kind === "check" ? el("input", { id, type: "checkbox" })
       : el("input", { id, type: kind === "gpus" ? "text" : kind, spellcheck: "false", ...(kind === "number" ? { min: "1024", max: "65535" } : {}) });
     form[key] = input;
@@ -421,8 +426,13 @@ function adminButton() {
 }
 
 async function restartAsAdmin() {
-  try { await invoke("restart_as_admin"); }
-  catch (e) { formMsg(String(e), false); poll(); }
+  // keep what is on the form (e.g. a power limit just chosen): the new copy
+  // reads settings.json
+  if (noGpuTicked()) { formMsg("Tick at least one GPU.", false); return; }
+  try {
+    await invoke("save_settings", { settings: readForm() });
+    await invoke("restart_as_admin");
+  } catch (e) { formMsg(String(e), false); poll(); }
 }
 
 function readForm() {
@@ -533,7 +543,7 @@ function renderStatus() {
 
   // a power limit is chosen but this app cannot set it
   const pl = state.settings.power_limit;
-  if (pl && !state.elevated && !stopped && !attached) {
+  if (pl && plRefused && !state.elevated && !stopped && !attached) {
     $g.adminBanner.replaceChildren(
       el("div", { class: "grow" }, el("strong", { text: `Power limit ${pl}% is not applied` }),
         el("div", { class: "muted", text: "Windows lets only an administrator change a GPU's power limit, so the cards run at their current limit." })),

@@ -133,6 +133,10 @@ struct Inner {
 
 struct App {
     inner: Mutex<Inner>,
+    // Held while a miner is being stopped or started, so a stop (which can
+    // take seconds) runs without `inner` locked: the window, the log reader
+    // and the supervisor keep going meanwhile. Take it before `inner`.
+    ops: Mutex<()>,
     token: String,
     // Running as administrator: needed for the power limit.
     elevated: bool,
@@ -145,6 +149,9 @@ struct App {
 impl App {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn ops(&self) -> MutexGuard<'_, ()> {
+        self.ops.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -214,8 +221,8 @@ fn validate(s: &Settings) -> Result<(), String> {
     if !(i.is_empty() || i == "auto" || i.chars().all(|c| c.is_ascii_digit() || c == ',')) {
         return Err("intensity: leave empty (auto) or give N or N,N,...".into());
     }
-    if s.power_limit > 100 {
-        return Err("power limit: 1-100 (% of the card's default), or Off".into());
+    if s.power_limit != 0 && !(50..=100).contains(&s.power_limit) {
+        return Err("power limit: 50-100 (% of the card's default), or Off".into());
     }
     if s.api_port < 1024 {
         return Err("API port must be 1024-65535".into());
@@ -407,32 +414,36 @@ fn spawn(app: &Arc<App>, g: &mut Inner) -> Result<(), String> {
 
 // Ask the miner to quit through its API first, so it ends the way Ctrl+C
 // does and puts back the GPUs' power limits; kill it if it does not answer
-// or has not ended within 3 s.
-fn kill(g: &mut Inner, token: &str) {
-    if let Some(mut c) = g.child.take() {
-        let asked = matches!(
-            http(g.port, "POST", "/1/quit", "", Some(token), Duration::from_millis(1500)),
-            Ok((200, _))
-        );
-        let mut ended = false;
-        if asked {
-            let until = Instant::now() + Duration::from_secs(3);
-            while Instant::now() < until {
-                if let Ok(Some(_)) = c.try_wait() {
-                    ended = true;
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-        if !ended {
-            let _ = c.kill();
-        }
-        let _ = c.wait();
-        gui_log(g, "miner stopped");
-    }
+// or has not ended within 5 s. `inner` is unlocked while waiting (the caller
+// holds app.ops()); the guard returned is a fresh lock.
+fn stop_miner<'a>(app: &'a App, mut g: MutexGuard<'a, Inner>) -> MutexGuard<'a, Inner> {
     g.started = None;
     g.retry_at = None;
+    let Some(mut c) = g.child.take() else { return g };
+    let port = g.port;
+    drop(g);
+    let asked = matches!(
+        http(port, "POST", "/1/quit", "", Some(&app.token), Duration::from_millis(1500)),
+        Ok((200, _))
+    );
+    let mut ended = false;
+    if asked {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if let Ok(Some(_)) = c.try_wait() {
+                ended = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if !ended {
+        let _ = c.kill();
+    }
+    let _ = c.wait();
+    let mut g = app.lock();
+    gui_log(&mut g, if ended { "miner stopped" } else { "miner did not quit in time: ended it" });
+    g
 }
 
 // Watches the child: notices exits, schedules restarts with backoff.
@@ -470,6 +481,8 @@ fn supervisor(app: Arc<App>) {
         }
         let due = g.retry_at.is_some_and(|t| Instant::now() >= t);
         if g.want && g.child.is_none() && due {
+            // a stop or start is in progress: leave it to that, look again next tick
+            let Ok(_ops) = app.ops.try_lock() else { continue };
             g.retry_at = None;
             match spawn(&app, &mut g) {
                 Ok(()) => g.restarts += 1,
@@ -637,17 +650,25 @@ fn is_elevated() -> bool {
 #[tauri::command(async)]
 fn restart_as_admin(handle: tauri::AppHandle, app: State<'_, Arc<App>>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let _ops = app.ops();
     let was_mining = {
         let mut g = app.lock();
         let w = g.want;
         if w {
             gui_log(&mut g, "restarting the app as administrator");
             g.want = false;
-            kill(&mut g, &app.token);
+            drop(stop_miner(&app, g));
         }
         w
     };
-    match run_as_admin(&exe, if was_mining { "--start" } else { "" }) {
+    // The new copy waits for this one to close (WebView2 will not share its
+    // data folder across elevation levels) and uses this settings file even
+    // if Windows asked for another account's password.
+    let mut args = format!("--wait-pid {} --settings \"{}\"", std::process::id(), app.settings_path.display());
+    if was_mining {
+        args.push_str(" --start");
+    }
+    match run_as_admin(&exe, &args) {
         Ok(()) => {
             handle.exit(0);
             Ok(())
@@ -717,6 +738,7 @@ fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Result<String,
     s.pools = s.pools.split(',').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(",");
     fill_default_pool(&mut s);
     let a = app.inner().clone();
+    let _ops = a.ops();
     let mut g = a.lock();
     let restart = g.want && !same_run(&g.settings, &s);
     if restart {
@@ -730,7 +752,7 @@ fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Result<String,
         return Ok("saved".into());
     }
     gui_log(&mut g, "settings changed: restarting the miner");
-    kill(&mut g, &a.token);
+    g = stop_miner(&a, g);
     g.backoff = 0;
     g.restarts = 0;
     g.last_exit = None;
@@ -747,6 +769,7 @@ fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Result<String,
 #[tauri::command(async)]
 fn start(app: State<'_, Arc<App>>) -> Result<(), String> {
     let a = app.inner().clone();
+    let _ops = a.ops();
     let mut g = a.lock();
     if g.child.is_some() {
         return Ok(());
@@ -776,6 +799,7 @@ fn start(app: State<'_, Arc<App>>) -> Result<(), String> {
 
 #[tauri::command(async)]
 fn stop(app: State<'_, Arc<App>>) -> Result<(), String> {
+    let _ops = app.ops();
     let mut g = app.lock();
     g.want = false;
     if g.child.is_none() {
@@ -788,7 +812,7 @@ fn stop(app: State<'_, Arc<App>>) -> Result<(), String> {
             return Ok(());
         }
     }
-    kill(&mut g, &app.token);
+    drop(stop_miner(&app, g));
     Ok(())
 }
 
@@ -848,6 +872,11 @@ fn probe_port(port: u16) -> Option<u32> {
 // (a command prompt, a script) on the settings' API port or the miner's
 // default status port 4048, so the window can show it.
 fn probe_outside_miner(app: &Arc<App>) {
+    // not while the app is stopping its own miner: it still answers then
+    let busy = || app.ops.try_lock().is_err();
+    if busy() {
+        return;
+    }
     let ports = {
         let g = app.lock();
         if g.child.is_some() || g.want {
@@ -860,6 +889,9 @@ fn probe_outside_miner(app: &Arc<App>) {
         p
     };
     let found = ports.into_iter().find_map(|port| probe_port(port).map(|pid| (port, pid)));
+    if busy() {
+        return;
+    }
     let mut g = app.lock();
     if g.child.is_some() || g.want || g.attached == found {
         return;
@@ -963,15 +995,52 @@ fn session_token() -> String {
         .collect()
 }
 
+// The value after `name` on the command line (restart_as_admin passes these).
+fn arg_value(name: &str) -> Option<String> {
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        if a == name {
+            return it.next();
+        }
+    }
+    None
+}
+
+// Started by restart_as_admin: wait (at most 15 s) for the copy that started
+// this one to close, so its WebView2 has let go of the shared data folder.
+#[cfg(windows)]
+fn wait_for_pid(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    unsafe {
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if !h.is_null() {
+            WaitForSingleObject(h, 15_000);
+            CloseHandle(h);
+        }
+    }
+    // its WebView2 helper processes end just after it
+    std::thread::sleep(Duration::from_millis(1500));
+}
+
+#[cfg(not(windows))]
+fn wait_for_pid(_pid: u32) {}
+
 fn main() {
+    if let Some(pid) = arg_value("--wait-pid").and_then(|v| v.parse::<u32>().ok()) {
+        wait_for_pid(pid);
+    }
     tauri::Builder::default()
         .setup(|app| {
-            let dir = app.path().app_config_dir()?;
-            let settings_path = dir.join("settings.json");
+            let settings_path = match arg_value("--settings") {
+                Some(p) if p.ends_with("settings.json") => PathBuf::from(p),
+                _ => app.path().app_config_dir()?.join("settings.json"),
+            };
             let settings = load_settings(&settings_path);
             // --start: restarted as administrator while mining (restart_as_admin)
             let autostart = settings.autostart || std::env::args().any(|a| a == "--start");
             let state = Arc::new(App {
+                ops: Mutex::new(()),
                 inner: Mutex::new(Inner {
                     settings,
                     want: false,
@@ -1014,9 +1083,10 @@ fn main() {
         .run(|handle, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(app) = handle.try_state::<Arc<App>>() {
+                    let _ops = app.ops();
                     let mut g = app.lock();
                     g.want = false;
-                    kill(&mut g, &app.token);
+                    drop(stop_miner(&app, g));
                 }
             }
         });

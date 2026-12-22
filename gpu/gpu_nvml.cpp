@@ -53,7 +53,11 @@ static std::once_flag g_once;
 static int            g_ok = 0;
 static nvmlDevice_t   g_dev[DGB_MAX_GPUS];
 static int            g_have[DGB_MAX_GPUS];
-static unsigned int   g_pl_orig[DGB_MAX_GPUS];   // mW before --power-limit; 0 = not changed
+// The limit each card had before --power-limit (mW; 0 = not touched) and the
+// one set. When they are equal the card may still carry the limit of an
+// earlier run that was killed, so the card's default is put back instead.
+static unsigned int   g_pl_orig[DGB_MAX_GPUS];
+static unsigned int   g_pl_set[DGB_MAX_GPUS];
 static std::mutex     g_pl_lock;
 static char           g_pl_err[DGB_MAX_GPUS][200];  // why the last set failed ("" = it did not)
 
@@ -224,8 +228,9 @@ static int pl_set(int device, int pct, char *msg, int len)
                      (want + 500) / 1000, pl_error(r), (cur + 500) / 1000);
             return -1;
         }
-        if (!g_pl_orig[device]) g_pl_orig[device] = cur;
     }
+    if (!g_pl_orig[device]) g_pl_orig[device] = cur;
+    g_pl_set[device] = want;
     snprintf(msg, len, "power limit %u W (%d%% of the %u W default%s; card allows %u-%u W)",
              (want + 500) / 1000, pct, (def + 500) / 1000, note,
              (lo + 500) / 1000, (hi + 500) / 1000);
@@ -238,8 +243,13 @@ extern "C" int gpu_power_limit_restore(void)
     int n = 0;
     for (int i = 0; i < DGB_MAX_GPUS; i++) {
         if (!g_pl_orig[i]) continue;
-        if (nv.pl_set && nv.pl_set(g_dev[i], g_pl_orig[i]) == 0) n++;
-        g_pl_orig[i] = 0;
+        unsigned int back = g_pl_orig[i], def = 0;
+        if (back == g_pl_set[i] && back != 0 && nv.pl_default && nv.pl_default(g_dev[i], &def) == 0 && def)
+            back = def;
+        unsigned int cur = 0;
+        if (nv.pl_get && nv.pl_get(g_dev[i], &cur) == 0 && cur == back) n++;
+        else if (nv.pl_set && nv.pl_set(g_dev[i], back) == 0) n++;
+        g_pl_orig[i] = g_pl_set[i] = 0;
     }
     return n;
 }
