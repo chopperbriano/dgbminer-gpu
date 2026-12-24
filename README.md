@@ -30,9 +30,15 @@ Keep `dgbminer-gpu-gui.exe` and `dgbminer-gpu.exe` in the same folder.
 
 ## Quick start with the desktop app
 
-1. Put `dgbminer-gpu.exe` and `dgbminer-gpu-gui.exe` in one folder and
-   double-click **`dgbminer-gpu-gui.exe`**. (If Windows says "Windows
-   protected your PC", choose *More info*, then *Run anyway*.)
+1. Run **`DGBMiner-GPU-2.0.0-setup.exe`**, then open **DGBMiner GPU** from the
+   Start menu or the desktop. (If Windows says "Windows protected your PC",
+   choose *More info*, then *Run anyway*: the installer is not code-signed.
+   If your antivirus quarantines `dgbminer-gpu.exe`, which happens to most
+   crypto miners, allow it in the antivirus.) It installs for your Windows
+   account only, needs no administrator rights, and is removed from
+   *Settings → Apps*. Without the installer: put `dgbminer-gpu.exe` and
+   `dgbminer-gpu-gui.exe` in one folder and double-click
+   **`dgbminer-gpu-gui.exe`**.
 2. Open **Settings**, enter your DigiByte wallet address and pick the
    algorithm (odo suits GPUs best). The pool is filled in for you (DigiHash);
    you can type another stratum pool instead.
@@ -88,6 +94,17 @@ cmake --build build
 The resulting `build/dgbminer-gpu.exe` is a self-contained ~13 MB executable with every GPU generation included. Networking uses Windows' own Winsock and TLS (Schannel), so there is no libcurl or OpenSSL dependency.
 
 ---
+
+### Build the installer
+
+    powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
+
+Builds the miner, runs its selftest, builds the desktop app and makes
+`dist\DGBMiner-GPU-<version>-setup.exe` (Tauri's NSIS installer: the app, the
+miner and the `.ps1` tools in one folder, Start-menu and desktop shortcuts,
+WebView2 installed if missing, an uninstaller). Needs the Tauri build tool
+once: `cargo install tauri-cli --version "^2"`. The version comes from
+`gui/tauri.conf.json`. `-SkipMiner` packs the miner already in `dist\`.
 
 ## Install or move to another PC
 

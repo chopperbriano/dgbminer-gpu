@@ -3,18 +3,55 @@
   "productName": "DGBMiner GPU",
   "version": "2.0.0",
   "identifier": "org.dgbminergpu.gui",
-  "build": { "frontendDist": "ui" },
+  "build": {
+    "frontendDist": "ui"
+  },
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "label": "main", "title": "DGBMiner GPU", "width": 1180, "height": 880, "minWidth": 520, "minHeight": 420,
-        "resizable": true, "maximizable": true, "center": true, "zoomHotkeysEnabled": true,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu --disable-gpu-compositing" }
+      {
+        "label": "main",
+        "title": "DGBMiner GPU",
+        "width": 1180,
+        "height": 880,
+        "minWidth": 520,
+        "minHeight": 420,
+        "resizable": true,
+        "maximizable": true,
+        "center": true,
+        "zoomHotkeysEnabled": true,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu --disable-gpu-compositing"
+      }
     ],
     "security": {
       "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost",
       "dangerousDisableAssetCspModification": true
     }
   },
-  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "publisher": "DGBMiner GPU",
+    "shortDescription": "DigiByte GPU miner for NVIDIA cards",
+    "copyright": "GPL-3.0",
+    "resources": {
+      "../dist/dgbminer-gpu.exe": "dgbminer-gpu.exe",
+      "../dist/soak.ps1": "soak.ps1",
+      "../dist/gpu-bench.ps1": "gpu-bench.ps1",
+      "../dist/pool-test.ps1": "pool-test.ps1",
+      "../dist/profile.ps1": "profile.ps1",
+      "../README.md": "README.md"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico"
+      }
+    }
+  }
 }
