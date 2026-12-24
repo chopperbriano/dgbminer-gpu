@@ -49,7 +49,25 @@ $setup = Get-ChildItem gui\target\release\bundle\nsis\*-setup.exe |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $setup) { throw "installer not found under gui\target\release\bundle\nsis" }
 $version = (Get-Content gui\tauri.conf.json -Raw | ConvertFrom-Json).version
+
+# Windows Defender's machine-learning check has called a Tauri installer a
+# trojan (Bearfoos!ml) when it downloads WebView2 at install time; the
+# bootstrapper is embedded instead (tauri.conf.json). Scan every build so a
+# flagged installer never reaches dist\ or a release.
 $out = Join-Path $dist "DGBMiner-GPU-$version-setup.exe"
+Remove-Item $out -ErrorAction SilentlyContinue   # never leave an older one behind
+$mp = Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe"
+if (Test-Path $mp) {
+    Step "Windows Defender scan"
+    $scan = & $mp -Scan -ScanType 3 -File $setup.FullName -DisableRemediation 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host $scan
+        throw "Windows Defender flags the installer; not copied to dist\ (see above)"
+    }
+    Write-Host "no threats found"
+} else {
+    Write-Host "Windows Defender not found: installer not scanned" -ForegroundColor Yellow
+}
 Copy-Item $setup.FullName $out -Force
 
 Step "done"
