@@ -23,7 +23,7 @@ Driver versions, power limits and known hardware problems:
 **[⬇ Download the installer (DGBMiner-GPU-setup.exe)](https://github.com/chopperbriano/dgbminer-gpu/releases/latest/download/DGBMiner-GPU-setup.exe)**
 · [all downloads and release notes](https://github.com/chopperbriano/dgbminer-gpu/releases/latest)
 
-Run it, open **DGBMiner GPU** from the Start menu, enter your DigiByte wallet
+Run it, open **DGBMiner-GPU** from the Start menu, enter your DigiByte wallet
 in **Settings** and press **Save and start**. No administrator rights needed.
 Windows may say "Windows protected your PC" (the installer is not
 code-signed): choose *More info*, then *Run anyway*. The release also has a
@@ -41,11 +41,12 @@ Keep `dgbminer-gpu-gui.exe` and `dgbminer-gpu.exe` in the same folder.
 
 ## Quick start with the desktop app
 
-1. Run **`DGBMiner-GPU-setup.exe`** ([download](https://github.com/chopperbriano/dgbminer-gpu/releases/latest/download/DGBMiner-GPU-setup.exe)), then open **DGBMiner GPU** from the
+1. Run **`DGBMiner-GPU-setup.exe`** ([download](https://github.com/chopperbriano/dgbminer-gpu/releases/latest/download/DGBMiner-GPU-setup.exe)), then open **DGBMiner-GPU** from the
    Start menu or the desktop. (If Windows says "Windows protected your PC",
    choose *More info*, then *Run anyway*: the installer is not code-signed.
    If your antivirus quarantines `dgbminer-gpu.exe`, which happens to most
-   crypto miners, allow it in the antivirus.) It installs for your Windows
+   crypto miners, allow it in the antivirus.) It installs into
+   `%LOCALAPPDATA%\DGBMiner-GPU` (no spaces in the path), for your Windows
    account only, needs no administrator rights, and is removed from
    *Settings → Apps*. Without the installer: put `dgbminer-gpu.exe` and
    `dgbminer-gpu-gui.exe` in one folder and double-click
