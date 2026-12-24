@@ -104,13 +104,11 @@ static struct IP4ACCESS *ipaccess = NULL;
 
 static const char *localaddr = "127.0.0.1";
 static const char *UNAVAILABLE = " - API will not be available";
-static char *buffer = NULL;
 static time_t startup = 0;
 static int bye = 0;
 
 extern char *opt_api_allow;
 extern int opt_api_listen; /* port */
-extern int opt_api_remote;
 extern double global_hashrate;
 
 
@@ -127,148 +125,11 @@ extern uint32_t cpu_clock(int);
 
 /***************************************************************/
 
-static void cpustatus(int thr_id)
-{
-   if ( thr_id >= 0 && thr_id < opt_n_threads )
-   {
-//      struct cpu_info *cpu = &thr_info[thr_id].cpu;
-      char buf[512]; *buf = '\0';
-      char units[4] = {0};
-      double hashrate = thr_hashrate_live(thr_id);
-
-      scale_hash_for_display ( &hashrate, units );
-      snprintf( buf, sizeof(buf), "CPU=%d;%sH/s=%.2f|", thr_id, units,
-                hashrate );
-      // append to buffer
-      strcat( buffer, buf );
-   }
-}
-
-/*****************************************************************************/
-
-/**
-* Returns miner global infos
-*/
-static char *getsummary( char *params )
-{
-   char algo[64]; *algo = '\0';
-   time_t ts = time(NULL);
-   double uptime = difftime(ts, startup);
-   double accps = (60.0 * accepted_share_count) / (uptime ? uptime : 1.0);
-   double diff = net_diff > 0. ? net_diff : stratum_diff;
-   char diff_str[16];
-   double hrate = (double)global_hashrate;
-   struct cpu_info cpu = { 0 };
-#ifdef USE_MONITORING
-   cpu.has_monitoring =TRUE;
-   cpu.cpu_temp = cpu_temp(0);
-   cpu.cpu_fan = cpu_fanpercent();
-   cpu.cpu_clock = cpu_clock(0);
-#endif
-
-   get_currentalgo(algo, sizeof(algo));
-
-   // if diff is integer don't display decimals
-   if ( diff == trunc( diff ) )
-       sprintf( diff_str, "%.0f", diff);
-   else
-       sprintf( diff_str, "%.6f", diff);
-
-   *buffer = '\0';
-   sprintf( buffer,
-	  "NAME=%s;VER=%s;API=%s;"
-          "ALGO=%s;CPUS=%d;URL=%s;"
-          "HS=%.2f;KHS=%.2f;ACC=%d;REJ=%d;SOL=%d;"
-          "ACCMN=%.3f;DIFF=%s;TEMP=%.1f;FAN=%d;FREQ=%d;"
-          "UPTIME=%.0f;TS=%u|",
-           PACKAGE_NAME, PACKAGE_VERSION, APIVERSION,
-           algo, opt_n_threads, short_url,
-	   hrate, hrate/1000.0, accepted_share_count, rejected_share_count,
-		                                      solved_block_count,
-           accps, diff_str, cpu.cpu_temp, cpu.cpu_fan, cpu.cpu_clock,
-	   uptime, (uint32_t) ts);
-   return buffer;
-}
-
-/**
- * Returns cpu/thread specific stats
- */
-static char *getthreads(char *params)
-{
-	*buffer = '\0';
-	for (int i = 0; i < opt_n_threads; i++)
-		cpustatus(i);
-	return buffer;
-}
-
-/**
- * Is remote control allowed ?
- */
-static BOOL check_remote_access(void)
-{
-	return (opt_api_remote > 0);
-}
-
-/**
- * Change pool url (see --url parameter)
- * seturl|stratum+tcp://XeVrkPrWB7pDbdFLfKhF1Z3xpqhsx6wkH3:X@stratum+tcp://mine.xpool.ca:1131|
- * seturl|stratum+tcp://Danila.1:X@pool.ipominer.com:3335|
- */
-extern BOOL stratum_need_reset;
-static char *remote_seturl(char *params)
-{
-	*buffer = '\0';
-	if (!check_remote_access())
-		return buffer;
-	parse_arg('o', params);
-	stratum_need_reset =TRUE;
-	sprintf(buffer, "%s", "ok|");
-	return buffer;
-}
-
-/**
- * Ask the miner to quit
- */
-static char *remote_quit(char *params)
-{
-	*buffer = '\0';
-	if (!check_remote_access())
-		return buffer;
-	bye = 1;
-	sprintf(buffer, "%s", "bye|");
-	return buffer;
-}
-
-static char *gethelp(char *params);
-struct CMDS {
-	const char *name;
-	char *(*func)(char *);
-} cmds[] = {
-	{ "summary", getsummary },
-	{ "threads", getthreads },
-	/* remote functions */
-	{ "seturl", remote_seturl },
-	{ "quit",    remote_quit },
-	/* keep it the last */
-	{ "help",    gethelp },
-};
-#define CMDMAX ARRAY_SIZE(cmds)
-
-static char *gethelp(char *params)
-{
-	*buffer = '\0';
-	char * p = buffer;
-	for (int i = 0; i < CMDMAX-1; i++)
-		p += sprintf(p, "%s\n", cmds[i].name);
-	sprintf(p, "|");
-	return buffer;
-}
-
-
 /*****************************************************************************
  * HTTP/JSON API, xmrig-style, for GUIs and rig managers (HiveOS, Awesome
  * Miner): "GET /1/summary" returns the miner, pool and per-GPU stats as one
- * JSON object; the legacy "summary|" text commands still work.
+ * JSON object. Anything else gets 404 (the old "summary|" text and
+ * WebSocket commands are gone).
  *
  * Writes: "POST /1/pause" and "POST /1/resume", optionally "?gpu=N" (a
  * worker slot as in /1/summary); "POST /1/pool"; "POST /1/quit" ends the
@@ -585,166 +446,6 @@ static int http_api(SOCKETTYPE c, const char *req)
 	return 1;
 }
 
-static int send_result(SOCKETTYPE c, char *result)
-{
-	int n;
-	if (!result) {
-		n = (int) send(c, "", 1, 0);
-	} else {
-		// ignore failure - it's closed immediately anyway
-		n = (int) send(c, result, (int) strlen(result) + 1, 0);
-	}
-	return n;
-}
-
-/* ---- Base64 Encoding/Decoding Table --- */
-static const char table64[]=
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-static size_t base64_encode(const uchar *indata, size_t insize, char *outptr, size_t outlen)
-{
-	uchar ibuf[3];
-	uchar obuf[4];
-	int i, inputparts, inlen = (int) insize;
-	size_t len = 0;
-	char *output, *outbuf;
-
-	memset(outptr, 0, outlen);
-
-	outbuf = output = (char*)calloc(1, inlen * 4 / 3 + 4);
-	if (outbuf == NULL) {
-		return -1;
-	}
-
-	while (inlen > 0) {
-		for (i = inputparts = 0; i < 3; i++) {
-			if (inlen  > 0) {
-				inputparts++;
-				ibuf[i] = (uchar) *indata;
-				indata++; inlen--;
-			}
-			else
-				ibuf[i] = 0;
-		}
-
-		obuf[0] = (uchar)  ((ibuf[0] & 0xFC) >> 2);
-		obuf[1] = (uchar) (((ibuf[0] & 0x03) << 4) | ((ibuf[1] & 0xF0) >> 4));
-		obuf[2] = (uchar) (((ibuf[1] & 0x0F) << 2) | ((ibuf[2] & 0xC0) >> 6));
-		obuf[3] = (uchar)   (ibuf[2] & 0x3F);
-
-		switch(inputparts) {
-		case 1: /* only one byte read */
-			snprintf(output, 5, "%c%c==",
-				table64[obuf[0]],
-				table64[obuf[1]]);
-			break;
-		case 2: /* two bytes read */
-			snprintf(output, 5, "%c%c%c=",
-				table64[obuf[0]],
-				table64[obuf[1]],
-				table64[obuf[2]]);
-			break;
-		default:
-			snprintf(output, 5, "%c%c%c%c",
-				table64[obuf[0]],
-				table64[obuf[1]],
-				table64[obuf[2]],
-				table64[obuf[3]] );
-			break;
-		}
-		if ((len+4) > outlen)
-			break;
-		output += 4; len += 4;
-	}
-	len = snprintf(outptr, len, "%s", outbuf);
-	// todo: seems to be missing on linux
-	if (strlen(outptr) == 27)
-		strcat(outptr, "=");
-	free(outbuf);
-
-	return len;
-}
-
-//#include "compat/curl-for-windows/openssl/openssl/crypto/sha/sha.h"
-
-/* websocket handshake (tested in Chrome) */
-static int websocket_handshake(SOCKETTYPE c, char *result, char *clientkey)
-{
-	char answer[256];
-	char inpkey[128] = { 0 };
-	char seckey[64];
-	uchar sha1[20];
-//	SHA_CTX ctx;
-
-	if (opt_protocol)
-		applog(LOG_DEBUG, "clientkey: %s", clientkey);
-
-	sprintf(inpkey, "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", clientkey);
-
-	// SHA-1 test from rfc, returns in base64 "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
-	//sprintf(inpkey, "dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-
-//   SHA1( inpkey, strlen(inpkey), sha1 );
-   sha256d(sha1, inpkey, strlen(inpkey));
-
-// Deprecated in openssl-3
-// SHA1_Init(&ctx);
-//	SHA1_Update(&ctx, inpkey, strlen(inpkey));
-//	SHA1_Final(sha1, &ctx);
-
-	base64_encode(sha1, 20, seckey, sizeof(seckey));
-
-	sprintf(answer,
-		"HTTP/1.1 101 Switching Protocol\r\n"
-		"Upgrade: WebSocket\r\nConnection: Upgrade\r\n"
-		"Sec-WebSocket-Accept: %s\r\n"
-		"Sec-WebSocket-Protocol: text\r\n"
-		"\r\n", seckey);
-
-	// data result as tcp frame
-
-	uchar hd[10] = { 0 };
-	hd[0] = 129; // 0x1 text frame (FIN + opcode)
-	uint64_t datalen = (uint64_t) strlen(result);
-	uint8_t frames = 2;
-	if (datalen <= 125) {
-		hd[1] = (uchar) (datalen);
-	} else if (datalen <= 65535) {
-		hd[1] = (uchar) 126;
-		hd[2] = (uchar) (datalen >> 8);
-		hd[3] = (uchar) (datalen);
-		frames = 4;
-	} else {
-		hd[1] = (uchar) 127;
-		hd[2] = (uchar) (datalen >> 56);
-		hd[3] = (uchar) (datalen >> 48);
-		hd[4] = (uchar) (datalen >> 40);
-		hd[5] = (uchar) (datalen >> 32);
-		hd[6] = (uchar) (datalen >> 24);
-		hd[7] = (uchar) (datalen >> 16);
-		hd[8] = (uchar) (datalen >> 8);
-		hd[9] = (uchar) (datalen);
-		frames = 10;
-	}
-
-	size_t handlen = strlen(answer);
-	uchar *data = (uchar*) calloc(1, handlen + frames + (size_t) datalen + 1);
-	if (data == NULL)
-		return -1;
-	else {
-		uchar *p = data;
-		// HTTP header 101
-		memcpy(p, answer, handlen);
-		p += handlen;
-		// WebSocket Frame - Header + Data
-		memcpy(p, hd, frames);
-		memcpy(p + frames, result, (size_t)datalen);
-		send(c, (const char*)data, (int) (strlen(answer) + frames + (size_t)datalen + 1), 0);
-		free(data);
-	}
-	return 0;
-}
-
 /*
  * N.B. IP4 addresses are by Definition 32bit big endian on all platforms
  */
@@ -863,6 +564,27 @@ static BOOL check_connect(struct sockaddr_in *cli, char **connectaddr, char *gro
 	return addrok;
 }
 
+// DNS rebinding: a web page on a name that resolves to 127.0.0.1 would be
+// same-origin with this API. Browsers always send the Host they used, so
+// accept only an IP address or "localhost" there (no Host: not a browser).
+static int host_ok(const char *req, const char *hend)
+{
+	for (const char *h = strstr(req, "\r\n"); h && h < hend; h = strstr(h + 2, "\r\n")) {
+		if (_strnicmp(h + 2, "Host:", 5)) continue;
+		const char *v = h + 7;
+		while (*v == ' ' || *v == '\t') v++;
+		size_t n = strcspn(v, "\r\n");
+		if (n == 0) return 0;
+		if (*v == '[') return 1;                       // [::1]:port
+		size_t name = strcspn(v, ":\r\n");             // drop :port
+		if (name == 9 && !_strnicmp(v, "localhost", 9)) return 1;
+		for (size_t i = 0; i < name; i++)
+			if (!(isdigit((unsigned char)v[i]) || v[i] == '.')) return 0;
+		return name > 0;
+	}
+	return 1;
+}
+
 // Read the rest of an HTTP request into buf (n bytes so far, cap total):
 // clients may send the headers and the body in separate packets. Gives up
 // after 2 s of silence. Returns the new length.
@@ -904,9 +626,6 @@ static void api()
 	uint32_t/*socklen_t*/ clisiz;
 	BOOL addrok = FALSE;
 	long long counter;
-	char *result;
-	char *params;
-	int i;
 
 	SOCKETTYPE *apisock;
 	if (!opt_api_listen && opt_debug) {
@@ -941,6 +660,10 @@ static void api()
 	}
 
 	serv.sin_port = htons(port);
+	if ((ntohl(serv.sin_addr.s_addr) >> 24) != 127)
+		applog(LOG_WARNING, "API listens on %s: other computers on the network can read the "
+		       "miner's status (wallet, pool) and, with the token, control it; the token "
+		       "is sent unencrypted", addr);
 
 #ifndef WIN32
 	// On linux with SO_REUSEADDR, bind will get the port if the previous
@@ -1005,8 +728,6 @@ static void api()
 		return;
 	}
 
-	buffer = (char *) calloc(1, MYBUFSIZ + 1);
-
 	counter = 0;
 	while (bye == 0) {
 		counter++;
@@ -1016,7 +737,6 @@ static void api()
 			applog(LOG_ERR, "API failed (%s)%s", strerror(errno), UNAVAILABLE);
 			CLOSESOCKET(*apisock);
 			free(apisock);
-			free(buffer);
 			return;
 		}
 
@@ -1026,92 +746,40 @@ static void api()
 				connectaddr, addrok ? "Accepted" : "Ignored");
 
 		if (addrok) {
-			BOOL fail;
-			char *wskey = NULL;
+			// a client that connects and sends nothing must not hold up the API
+			DWORD rto = 3000;
+			setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rto, sizeof(rto));
 			n = recv(c, &buf[0], SOCK_REC_BUFSZ, 0);
-
-			fail = SOCKETFAIL(n);
-			if (!fail && n > 0 && (strncmp(buf, "GET / ", 6) == 0 || strncmp(buf, "GET /?", 6) == 0 ||
-			                       strncmp(buf, "GET /index.html", 15) == 0)) {
+			if (SOCKETFAIL(n) || n <= 0) {
+				CLOSESOCKET(c);
+				continue;
+			}
+			buf[n] = '\0';
+			const int dash = strncmp(buf, "GET / ", 6) == 0 || strncmp(buf, "GET /?", 6) == 0 ||
+			                 strncmp(buf, "GET /index.html", 15) == 0;
+			const int json = strncmp(buf, "GET /1/", 7) == 0 || strncmp(buf, "POST /1/", 8) == 0;
+			if (dash || json)
+				n = http_read_rest(c, buf, n, 8192);   // headers (and body) in full
+			const char *hend = strstr(buf, "\r\n\r\n");
+			if ((dash || json) && !host_ok(buf, hend ? hend : buf + n)) {
+				static const char bad[] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+				send_all(c, bad, (int)sizeof(bad) - 1);
+			} else if (dash)
 				http_dashboard(c);
-				CLOSESOCKET(c);
-				continue;
-			}
-			if (!fail && n > 0 && (strncmp(buf, "GET /1/", 7) == 0 || strncmp(buf, "POST /1/", 8) == 0)) {
-				/* HTTP/JSON API, read in full (body included) */
-				n = http_read_rest(c, buf, n, 8192);
+			else if (json)
 				http_api(c, buf);
-				CLOSESOCKET(c);
-				continue;
+			else {
+				static const char nf[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+				send_all(c, nf, (int)sizeof(nf) - 1);
 			}
-			if (fail)
-				buf[0] = '\0';
-			else if (n > 0 && buf[n-1] == '\n') {
-				/* telnet compat \r\n */
-				buf[n-1] = '\0'; n--;
-				if (n > 0 && buf[n-1] == '\r')
-					buf[n-1] = '\0';
-			}
-			if (n >= 0)
-				buf[n] = '\0';
-
-			//if (opt_debug && opt_protocol && n > 0)
-			//	applog(LOG_DEBUG, "API: recv command: (%d) '%s'+char(%x)", n, buf, buf[n-1]);
-
-			if (!fail) {
-				char *msg = NULL;
-				/* Websocket requests compat. */
-				if ((msg = strstr(buf, "GET /")) && strlen(msg) > 5) {
-					char cmd[256] = { 0 };
-					sscanf(&msg[5], "%s\n", cmd);
-					params = strchr(cmd, '/');
-					if (params)
-						*(params++) = '|';
-					params = strchr(cmd, '/');
-					if (params)
-						*(params++) = '\0';
-					wskey = strstr(msg, "Sec-WebSocket-Key");
-					if (wskey) {
-						char *eol = strchr(wskey, '\r');
-						if (eol) *eol = '\0';
-						wskey = strchr(wskey, ':');
-						wskey++;
-						while ((*wskey) == ' ') wskey++; // ltrim
-					}
-					n = sprintf(buf, "%s", cmd);
-				}
-
-				params = strchr(buf, '|');
-				if (params != NULL)
-					*(params++) = '\0';
-
-				if (opt_debug && opt_protocol && n > 0)
-					applog(LOG_DEBUG, "API: exec command %s(%s)", buf, params);
-
-				for (i = 0; i < CMDMAX; i++) {
-					if (strcmp(buf, cmds[i].name) == 0) {
-						if (params && strlen(params)) {
-							// remove possible trailing |
-							if (params[strlen(params) - 1] == '|')
-								params[strlen(params) - 1] = '\0';
-						}
-						result = (cmds[i].func)(params);
-						if (wskey) {
-							websocket_handshake(c, result, wskey);
-							break;
-						}
-						send_result(c, result);
-						break;
-					}
-				}
-				CLOSESOCKET(c);
-			}
+			CLOSESOCKET(c);
 		}
+		else
+			CLOSESOCKET(c);
 	}
 
 	CLOSESOCKET(*apisock);
 	free(apisock);
-	free(buffer);
 }
 
 /* external access */

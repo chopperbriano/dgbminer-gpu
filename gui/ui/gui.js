@@ -99,7 +99,7 @@ const FIELDS = [
   ["algo", "Algorithm", null, "select", "Mining"],
   ["address", "Wallet", "Your DigiByte address. Add .name to name this rig, e.g. dgb1q….rig1", "text", "Mining"],
   ["pools", "Pool", "Filled in with the DigiHash pool (digihash.digibyte.io) for the chosen algorithm, and kept on that algorithm's port when you change it. DigiHash keeps a 10% pool fee (odo 9.5%); this miner takes no fee. Or your own host:port or stratum+ssl://host:port (left as typed); backups after commas.", "text", "Mining"],
-  ["password", "Pool password", "Usually leave empty (sends x).", "text", "Mining"],
+  ["password", "Pool password", "Leave it as x unless your pool asks for something else.", "text", "Mining"],
   ["devices", "GPUs", "The cards that mine. All of them unless you untick some.", "gpus", "GPUs"],
   ["power_limit", "Power limit", "Less power, heat and fan noise for a little less hashrate; 85-90% is a good start. Windows lets only an administrator change it. The cards' own limits come back when the miner stops.", "power", "GPUs"],
   ["smooth_desktop", "Desktop", "The card that runs your monitor works in shorter bursts, so windows stay smooth while it mines. Costs a little hashrate on that card.", "check", "GPUs"],

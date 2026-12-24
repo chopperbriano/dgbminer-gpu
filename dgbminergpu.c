@@ -202,7 +202,6 @@ static BOOL  opt_no_api = FALSE;
 BOOL opt_api_default = FALSE;
 char *opt_api_allow = NULL;
 int opt_api_listen = 0;
-int opt_api_remote = 0;
 char *opt_api_token = NULL;   // bearer token for API writes; NULL = no writes
 const char *default_api_allow = "127.0.0.1";
 int default_api_listen = 4048; 
@@ -2746,12 +2745,13 @@ void parse_arg(int key, char *arg )
 				opt_api_allow = strdup(arg);
 				opt_api_allow[p - arg] = '\0';
 			}
+			else   /* ":PORT" */
+				opt_api_allow = (char*)default_api_allow;
 			opt_api_listen = atoi(p + 1);
 		}
 		else if ( arg && strstr( arg, "." ) )
       {
-			/* ip only */
-			free(opt_api_allow);
+			/* ip only (not freed: it may be the built-in default) */
 			opt_api_allow = strdup(arg);
          opt_api_listen = default_api_listen;
       }
@@ -2762,9 +2762,6 @@ void parse_arg(int key, char *arg )
          opt_api_listen = atoi(arg);
 		}
       break;
-	case 1030: // api-remote
-		opt_api_remote = 1;
-		break;
 	case 1109: // api-token
 		free( opt_api_token );
 		opt_api_token = ( arg && *arg ) ? strdup( arg ) : NULL;

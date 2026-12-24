@@ -17,7 +17,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tauri::{Manager, State};
 
 const ALGOS: [&str; 5] = ["odo", "qubit", "skein", "scrypt", "sha256d"];
@@ -41,6 +41,10 @@ fn default_pool(algo: &str) -> &'static str {
 // without a stratum+ scheme) is moved to the chosen algo's port; any other
 // pool is left exactly as typed.
 fn fill_default_pool(s: &mut Settings) {
+    // most pools ignore the password; "x" is what they expect when it is unused
+    if s.password.trim().is_empty() {
+        s.password = "x".into();
+    }
     let def = default_pool(&s.algo);
     if s.pools.trim().is_empty() {
         s.pools = def.to_string();
@@ -98,7 +102,7 @@ impl Default for Settings {
             algo: "odo".into(),
             address: String::new(),
             pools: default_pool("odo").into(),
-            password: String::new(),
+            password: "x".into(),
             devices: String::new(),
             intensity: String::new(),
             power_limit: 0,
@@ -280,8 +284,11 @@ fn shown_args(args: &[String]) -> String {
 
 // The miner sits next to the GUI in a release; in a dev tree the GUI is in
 // gui/target/<profile>/ and the miner in build/.
+// Running as administrator, only the miner next to the app (or in the build
+// folder) is started: settings.json can be changed by any program the user
+// runs, and a "miner path" there must not get it administrator rights.
 fn find_miner(s: &Settings) -> Result<PathBuf, String> {
-    if !s.miner_path.trim().is_empty() {
+    if !s.miner_path.trim().is_empty() && !*ELEVATED {
         let p = PathBuf::from(s.miner_path.trim());
         return if p.is_file() { Ok(p) } else { Err(format!("miner not found at {}", p.display())) };
     }
@@ -865,7 +872,40 @@ fn probe_port(port: u16) -> Option<u32> {
     }
     let v: serde_json::Value = serde_json::from_str(&body).ok()?;
     v.get("version")?;
-    Some(v.get("pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32)
+    let pid = v.get("pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32;
+    // anything can answer on the port: only a dgbminer-gpu.exe process counts,
+    // since Stop ends the process with this pid
+    pid_is_miner(pid).then_some(pid)
+}
+
+#[cfg(windows)]
+fn pid_is_miner(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(h);
+        ok && String::from_utf16_lossy(&buf[..len as usize])
+            .rsplit('\\')
+            .next()
+            .is_some_and(|n| n.eq_ignore_ascii_case(MINER_EXE))
+    }
+}
+
+#[cfg(not(windows))]
+fn pid_is_miner(pid: u32) -> bool {
+    pid != 0
 }
 
 // While this app runs no miner of its own, look for one started elsewhere
@@ -980,19 +1020,11 @@ fn api(app: State<'_, Arc<App>>, method: String, path: String, body: Option<Stri
 
 // ------------------------------------------------------------------- main
 
+// 128 random bits from the operating system, as 32 hex digits.
 fn session_token() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    (0..2u64)
-        .map(|i| {
-            let mut h = RandomState::new().build_hasher();
-            h.write_u64(i);
-            h.write_u128(nanos);
-            h.write_u32(std::process::id());
-            format!("{:016x}", h.finish())
-        })
-        .collect()
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("the system random number generator failed");
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 // The value after `name` on the command line (restart_as_admin passes these).
@@ -1026,6 +1058,8 @@ fn wait_for_pid(pid: u32) {
 #[cfg(not(windows))]
 fn wait_for_pid(_pid: u32) {}
 
+static ELEVATED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(is_elevated);
+
 fn main() {
     if let Some(pid) = arg_value("--wait-pid").and_then(|v| v.parse::<u32>().ok()) {
         wait_for_pid(pid);
@@ -1057,7 +1091,7 @@ fn main() {
                     attached: None,
                 }),
                 token: session_token(),
-                elevated: is_elevated(),
+                elevated: *ELEVATED,
                 gpus: Mutex::new(None),
                 settings_path,
                 job: job::Job::new(),

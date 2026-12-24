@@ -713,7 +713,6 @@ All options:\n\
                         without -b: read-only on 127.0.0.1:4048 if that port is free,\n\
                         so the desktop app can show a miner started here\n\
       --no-api          no API at all\n\
-      --api-remote      allow the old text API commands that change settings\n\
       --api-token=T     allow POST /1/pause, /1/resume, /1/pool and /1/quit with the header\n\
                         Authorization: Bearer T (writes are off without it)\n\
       --paused          start with every GPU paused (resume through the API)\n\
@@ -749,7 +748,6 @@ struct option {
 static struct option const options[] = {
         { "algo", 1, NULL, 'a' },
         { "api-bind", 1, NULL, 'b' },
-        { "api-remote", 0, NULL, 1030 },
         { "benchmark", 0, NULL, 1005 },
         { "config", 1, NULL, 'c' },
         { "no-color", 0, NULL, 1002 },

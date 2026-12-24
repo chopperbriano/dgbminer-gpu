@@ -20,7 +20,7 @@
         "maximizable": true,
         "center": true,
         "zoomHotkeysEnabled": true,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu --disable-gpu-compositing"
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI --disable-gpu --disable-gpu-compositing"
       }
     ],
     "security": {
