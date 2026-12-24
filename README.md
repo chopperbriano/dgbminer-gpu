@@ -18,6 +18,17 @@ is mined for your address. The only fee is the one your pool keeps (see
 Driver versions, power limits and known hardware problems:
 [docs/DRIVERS.md](docs/DRIVERS.md).
 
+## Quick install
+
+**[⬇ Download the installer (DGBMiner-GPU-setup.exe)](https://github.com/chopperbriano/dgbminer-gpu/releases/latest/download/DGBMiner-GPU-setup.exe)**
+· [all downloads and release notes](https://github.com/chopperbriano/dgbminer-gpu/releases/latest)
+
+Run it, open **DGBMiner GPU** from the Start menu, enter your DigiByte wallet
+in **Settings** and press **Save and start**. No administrator rights needed.
+Windows may say "Windows protected your PC" (the installer is not
+code-signed): choose *More info*, then *Run anyway*. The release also has a
+zip with the programs alone, for a copy without installing.
+
 ## The programs
 
 | Program | What it is |
@@ -30,7 +41,7 @@ Keep `dgbminer-gpu-gui.exe` and `dgbminer-gpu.exe` in the same folder.
 
 ## Quick start with the desktop app
 
-1. Run **`DGBMiner-GPU-2.0.0-setup.exe`**, then open **DGBMiner GPU** from the
+1. Run **`DGBMiner-GPU-setup.exe`** ([download](https://github.com/chopperbriano/dgbminer-gpu/releases/latest/download/DGBMiner-GPU-setup.exe)), then open **DGBMiner GPU** from the
    Start menu or the desktop. (If Windows says "Windows protected your PC",
    choose *More info*, then *Run anyway*: the installer is not code-signed.
    If your antivirus quarantines `dgbminer-gpu.exe`, which happens to most
